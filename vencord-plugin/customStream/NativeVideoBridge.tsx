@@ -147,6 +147,11 @@ function resetCachesIfNeeded() {
     }
 }
 
+function cloneWithProto<T extends object>(obj: T, overrides: Record<string, any>): T {
+    const proto = Object.getPrototypeOf(obj);
+    return Object.assign(Object.create(proto), obj, overrides);
+}
+
 function decorateParticipant(p: any, liveIds: Set<string>): any {
     if (!p || typeof p !== "object" || liveIds.size === 0) return p;
     if (p.stream) return p; // Não altera StreamParticipant real do Discord
@@ -158,13 +163,20 @@ function decorateParticipant(p: any, liveIds: Set<string>): any {
     const cached = participantObjCache.get(p);
     if (cached) return cached;
 
-    const decorated = {
-        ...p,
+    let nextVoiceState = p.voiceState;
+    if (nextVoiceState && typeof nextVoiceState === "object") {
+        nextVoiceState =
+            typeof nextVoiceState.set === "function"
+                ? nextVoiceState.set("selfVideo", true)
+                : cloneWithProto(nextVoiceState, { selfVideo: true });
+    }
+
+    const decorated = cloneWithProto(p, {
         streamId: `${CUSTOM_STREAM_PREFIX}${uid}`,
         userVideo: true,
         localVideoDisabled: false,
-        voiceState: p.voiceState ? { ...p.voiceState, selfVideo: true } : p.voiceState,
-    };
+        voiceState: nextVoiceState,
+    });
     participantObjCache.set(p, decorated);
     return decorated;
 }
@@ -316,8 +328,8 @@ function CustomVideoTile({ userId, className, style }: { userId: string; classNa
 
 let currentOriginalVideoComponent: React.ComponentType<any> | null = null;
 
-// Componente estável retornado por MediaEngineStore.getVideoComponent()
-function WrappedDiscordVideoComponent(props: any) {
+// Componente estável retornado por MediaEngineStore.getVideoComponent() (com forwardRef)
+const WrappedDiscordVideoComponent = React.forwardRef(function WrappedDiscordVideoComponent(props: any, ref: any) {
     const streamId = props?.streamId;
     if (typeof streamId === "string" && streamId.startsWith(CUSTOM_STREAM_PREFIX)) {
         const userId = streamId.slice(CUSTOM_STREAM_PREFIX.length);
@@ -325,8 +337,8 @@ function WrappedDiscordVideoComponent(props: any) {
     }
 
     const Original = currentOriginalVideoComponent;
-    return Original ? <Original {...props} /> : null;
-}
+    return Original ? <Original {...props} ref={ref} /> : null;
+});
 
 // Referências originais para restaurar no stop()
 let origRtcMethods: Record<string, any> | null = null;
