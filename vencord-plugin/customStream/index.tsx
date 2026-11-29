@@ -53,8 +53,8 @@ export const settings = definePluginSettings({
     },
     overrideDiscordShareButton: {
         type: OptionType.BOOLEAN,
-        description: "Usar o botão nativo 'Compartilhar sua tela' do Discord para abrir o CustomStream (segure Shift+Clique para o original)",
-        default: true,
+        description: "Substituir também o botão nativo 'Compartilhe sua tela' do Discord (opcional; desativado por padrão)",
+        default: false,
     },
     autoWatchIncoming: {
         type: OptionType.BOOLEAN,
