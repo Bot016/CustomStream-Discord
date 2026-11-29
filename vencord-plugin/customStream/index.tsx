@@ -30,6 +30,12 @@ export const settings = definePluginSettings({
         default: "https://stream.lorenzo.bot:8443",
         placeholder: "https://stream.lorenzo.bot:8443",
     },
+    localServerIp: {
+        type: OptionType.STRING,
+        description: "IP local do servidor na sua LAN (opcional — só para quem está na mesma rede do servidor sem NAT Loopback)",
+        default: "",
+        placeholder: "ex: 192.168.1.50 (deixe vazio fora de casa)",
+    },
     roomSecret: {
         type: OptionType.STRING,
         description: "Senha compartilhada do grupo (ROOM_SECRET do servidor)",
@@ -129,6 +135,7 @@ function RootWrapper() {
 
         const payload = {
             serverUrl,
+            localServerIp: settings.store.localServerIp.trim(),
             secret,
             roomName,
             identity,

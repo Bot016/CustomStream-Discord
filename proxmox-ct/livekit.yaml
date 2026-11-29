@@ -7,6 +7,10 @@ rtc:
   udp_port: 7882
   tcp_port: 7881
   use_external_ip: true
+  # Anuncia IP interno + IP público juntos (funciona tanto na LAN de casa quanto para amigos fora)
+  advertise_internal_ip: true
+  # Evita falhar a validação de IP externo em roteadores residenciais sem NAT Loopback
+  skip_external_ip_validation: true
 
 keys:
   __LIVEKIT_API_KEY__: __LIVEKIT_API_SECRET__
