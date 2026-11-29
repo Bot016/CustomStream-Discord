@@ -158,6 +158,101 @@
     background: #f23f43;
 }
 
+/* ===== Stream renderizada DENTRO do tile (quadradinho) do usuário na grade da call ===== */
+.cs-tile-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    border-radius: inherit;
+    overflow: hidden;
+    background: #000000;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cs-tile-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: #000000;
+}
+
+.cs-tile-top {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    pointer-events: none;
+}
+
+.cs-tile-hover {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.cs-tile-overlay:hover .cs-tile-hover {
+    opacity: 1;
+}
+
+.cs-tile-watch-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 8px 16px;
+    background: rgba(24, 25, 28, 0.92);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.cs-tile-watch-btn:hover {
+    background: #5865f2;
+}
+
+.cs-tile-stop-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 8px 14px;
+    background: #da373c;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.cs-tile-stop-btn:hover {
+    background: #f23f43;
+}
+
+.cs-tile-bottom {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    z-index: 2;
+    pointer-events: none;
+}
+
+.cs-tile-username {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+}
+
 /* ===== Player embutido dentro da área da call do Discord ===== */
 .cs-stage {
     background: #000000;

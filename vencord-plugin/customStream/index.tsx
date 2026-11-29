@@ -23,6 +23,7 @@ import { ConnectionState, VideoCodec } from "livekit-client";
 import { GoLiveModal } from "./GoLiveModal";
 import { CustomStreamManager, ResolutionPreset, StreamPublishOptions } from "./streamManager";
 import { StreamStage } from "./StreamStage";
+import { UserTileStreams } from "./UserTileStream";
 import { VoiceLiveBadge, VoicePanelBar } from "./VoicePanelBar";
 
 const logger = new Logger("CustomStream");
@@ -311,6 +312,21 @@ function StageRoot() {
 
     return (
         <>
+            <UserTileStreams
+                manager={manager}
+                voiceChannelId={ui.voiceChannelId}
+                selectedChannelId={ui.selectedChannelId}
+                watchingUserId={ui.watchingUserId}
+                showSelfPreview={ui.showSelfPreview}
+                onWatchUser={watchUser}
+                onExpandSelf={openSelfPreview}
+                onStopSharing={() => {
+                    void manager.stopScreenShare();
+                    uiState.showSelfPreview = false;
+                    emitUi();
+                }}
+            />
+
             <StreamStage
                 manager={manager}
                 voiceChannelId={ui.voiceChannelId}
@@ -350,7 +366,8 @@ function StageRoot() {
                         }
                         await connectToVoiceRoom(currentVc);
                         await manager.startScreenShare(opts);
-                        uiState.showSelfPreview = true;
+                        // Fica no próprio quadradinho do usuário na grade (clique no card para expandir)
+                        uiState.showSelfPreview = false;
                         emitUi();
                     }}
                     onStopShare={async () => {
