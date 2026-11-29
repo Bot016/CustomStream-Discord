@@ -11,6 +11,10 @@ rtc:
   advertise_internal_ip: true
   # Evita falhar a validação de IP externo em roteadores residenciais sem NAT Loopback
   skip_external_ip_validation: true
+  # Evita o SFU pausar/engasgar a stream em oscilações rápidas de banda
+  congestion_control:
+    enabled: true
+    allow_pause: false
 
 keys:
   __LIVEKIT_API_KEY__: __LIVEKIT_API_SECRET__

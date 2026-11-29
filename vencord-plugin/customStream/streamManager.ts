@@ -236,6 +236,15 @@ export class CustomStreamManager {
             videoTrack.contentHint = options.contentHint;
         }
 
+        // Reforça framerate alvo direto na track capturada (evita cap em 15-30fps no desktopCapturer)
+        try {
+            await videoTrack.applyConstraints({
+                frameRate: { ideal: options.fps, max: options.fps },
+            });
+        } catch {
+            // Alguns drivers ignoram applyConstraints em desktopCapturer
+        }
+
         // Se o usuário clicar em "Parar compartilhamento" na barra do sistema
         videoTrack.onended = () => {
             void this.stopScreenShare();
@@ -243,22 +252,25 @@ export class CustomStreamManager {
 
         try {
             const maxBitrateBps = Math.round(options.bitrateMbps * 1_000_000);
+            const degradationPref =
+                options.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution";
+
             const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
                 name: "custom-screen-video",
                 source: Track.Source.ScreenShare,
                 simulcast: false,
                 videoCodec: options.codec,
+                scalabilityMode: "L1T1",
                 videoEncoding: {
                     maxBitrate: maxBitrateBps,
                     maxFramerate: options.fps,
                     priority: "high",
                 },
-                // Evita que o WebRTC derrube a resolução para 480x270 durante o ramp-up de banda
-                degradationPreference: "maintain-resolution",
+                degradationPreference: degradationPref,
             });
             this.localPublications.push(videoPub);
 
-            // Reforça parâmetros direto no RTCRtpSender (trava scaleResolutionDownBy = 1 e bitrate alto)
+            // Reforça parâmetros direto no RTCRtpSender (L1T1, bitrate alto, framerate alvo)
             const sender = (videoPub.track as any)?.sender as RTCRtpSender | undefined;
             if (sender && typeof sender.getParameters === "function") {
                 try {
@@ -271,7 +283,8 @@ export class CustomStreamManager {
                     params.encodings[0].scaleResolutionDownBy = 1;
                     params.encodings[0].priority = "high";
                     (params.encodings[0] as any).networkPriority = "high";
-                    params.degradationPreference = "maintain-resolution";
+                    (params.encodings[0] as any).scalabilityMode = "L1T1";
+                    params.degradationPreference = degradationPref;
                     await sender.setParameters(params);
                 } catch {
                     // Alguns navegadores restringem parte dos campos; o publishTrack já aplicou o principal

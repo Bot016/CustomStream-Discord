@@ -92,10 +92,11 @@ export const settings = definePluginSettings({
     },
     defaultCodec: {
         type: OptionType.SELECT,
-        description: "Codec de vídeo preferido",
+        description: "Codec de vídeo preferido (Auto usa H.264 GPU no Windows/Mac e VP8 no Linux)",
         options: [
-            { label: "VP8 (Mais rápido/estável no Linux)", value: "vp8", default: true },
-            { label: "H.264 (Melhor GPU no Windows/Mac)", value: "h264" },
+            { label: "Automático (Recomendado)", value: "auto", default: true },
+            { label: "H.264 (GPU Windows/Mac)", value: "h264" },
+            { label: "VP8 (Mais rápido no Linux)", value: "vp8" },
             { label: "VP9", value: "vp9" },
             { label: "AV1", value: "av1" },
         ],
@@ -292,6 +293,16 @@ function handleKeyDown(e: KeyboardEvent) {
     }
 }
 
+function resolveDefaultCodec(): VideoCodec {
+    const configured = settings.store.defaultCodec;
+    if (configured && configured !== "auto") {
+        return configured as VideoCodec;
+    }
+    const ua = navigator.userAgent || "";
+    const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+    return isLinux ? "vp8" : "h264";
+}
+
 function ModalRootContainer() {
     const ui = useUiState();
     const snap = manager.getSnapshot();
@@ -313,7 +324,7 @@ function ModalRootContainer() {
                         resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
                         fps: Number(settings.store.defaultFps) || 60,
                         bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
-                        codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
+                        codec: resolveDefaultCodec(),
                         contentHint: "motion",
                         includeAudio: true,
                     }}

@@ -627,12 +627,24 @@ export function NativeTilePortalHost({
             });
         };
 
+        let debounceTimer: number | null = null;
+        const scheduleScan = () => {
+            if (debounceTimer !== null) return;
+            debounceTimer = window.setTimeout(() => {
+                debounceTimer = null;
+                scan();
+            }, 250);
+        };
+
         scan();
-        const timer = window.setInterval(scan, 500);
-        const observer = new MutationObserver(scan);
-        observer.observe(document.body, { childList: true, subtree: true });
+        const timer = window.setInterval(scan, 1000);
+        const observer = new MutationObserver(scheduleScan);
+        const targetRoot =
+            (document.querySelector('[class*="callContainer_"]') as HTMLElement | null) || document.body;
+        observer.observe(targetRoot, { childList: true, subtree: true });
 
         return () => {
+            if (debounceTimer !== null) window.clearTimeout(debounceTimer);
             window.clearInterval(timer);
             observer.disconnect();
         };
