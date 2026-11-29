@@ -1,0 +1,429 @@
+/*
+ * CustomStream - LiveKit WebRTC Manager
+ *
+ * Gerencia conexão na sala (baseada no ID do canal de voz do Discord),
+ * captura de tela (getDisplayMedia ou Electron desktopCapturer),
+ * publicação com bitrate/codec/contentHint customizados e assinatura dos streams dos amigos.
+ */
+
+import {
+    ConnectionState,
+    LocalTrackPublication,
+    Participant,
+    RemoteParticipant,
+    RemoteTrack,
+    RemoteTrackPublication,
+    Room,
+    RoomEvent,
+    Track,
+    VideoCodec,
+} from "livekit-client";
+
+export type ResolutionPreset = "720p" | "1080p" | "1440p" | "4k";
+export type ContentHintMode = "motion" | "detail";
+
+export interface StreamPublishOptions {
+    resolution: ResolutionPreset;
+    fps: number;
+    bitrateMbps: number;
+    codec: VideoCodec;
+    contentHint: ContentHintMode;
+    includeAudio: boolean;
+    /** Se informado, usa Electron desktopCapturer com esse sourceId */
+    desktopSourceId?: string;
+}
+
+export interface RemoteScreenStream {
+    participantId: string;
+    displayName: string;
+    videoTrack: RemoteTrack | null;
+    audioTrack: RemoteTrack | null;
+}
+
+export interface StreamStats {
+    width: number;
+    height: number;
+    fps: number;
+    bitrateKbps: number;
+    codec: string;
+}
+
+export interface StreamStateSnapshot {
+    connectionState: ConnectionState;
+    roomName: string | null;
+    isSharing: boolean;
+    localVideoTrack: MediaStreamTrack | null;
+    remoteStreams: RemoteScreenStream[];
+    participantCount: number;
+    error: string | null;
+}
+
+type Listener = (state: StreamStateSnapshot) => void;
+
+const RESOLUTION_MAP: Record<ResolutionPreset, { width: number; height: number }> = {
+    "720p": { width: 1280, height: 720 },
+    "1080p": { width: 1920, height: 1080 },
+    "1440p": { width: 2560, height: 1440 },
+    "4k": { width: 3840, height: 2160 },
+};
+
+export class CustomStreamManager {
+    private room: Room | null = null;
+    private listeners = new Set<Listener>();
+    private localMediaStream: MediaStream | null = null;
+    private localPublications: LocalTrackPublication[] = [];
+    private roomName: string | null = null;
+    private error: string | null = null;
+
+    public subscribe(listener: Listener): () => void {
+        this.listeners.add(listener);
+        listener(this.getSnapshot());
+        return () => this.listeners.delete(listener);
+    }
+
+    private emit() {
+        const snapshot = this.getSnapshot();
+        for (const listener of this.listeners) {
+            listener(snapshot);
+        }
+    }
+
+    public getSnapshot(): StreamStateSnapshot {
+        const remoteStreams: RemoteScreenStream[] = [];
+
+        if (this.room) {
+            for (const participant of this.room.remoteParticipants.values()) {
+                let videoTrack: RemoteTrack | null = null;
+                let audioTrack: RemoteTrack | null = null;
+
+                for (const pub of participant.trackPublications.values()) {
+                    if (!pub.track) continue;
+                    if (pub.source === Track.Source.ScreenShare && pub.track.kind === Track.Kind.Video) {
+                        videoTrack = pub.track;
+                    } else if (
+                        pub.source === Track.Source.ScreenShareAudio &&
+                        pub.track.kind === Track.Kind.Audio
+                    ) {
+                        audioTrack = pub.track;
+                    }
+                }
+
+                if (videoTrack || audioTrack) {
+                    remoteStreams.push({
+                        participantId: participant.identity,
+                        displayName: participant.name || participant.identity,
+                        videoTrack,
+                        audioTrack,
+                    });
+                }
+            }
+        }
+
+        const localVideoTrack = this.localMediaStream?.getVideoTracks()[0] ?? null;
+
+        return {
+            connectionState: this.room?.state ?? ConnectionState.Disconnected,
+            roomName: this.roomName,
+            isSharing: Boolean(localVideoTrack && localVideoTrack.readyState === "live"),
+            localVideoTrack,
+            remoteStreams,
+            participantCount: this.room ? this.room.remoteParticipants.size + 1 : 0,
+            error: this.error,
+        };
+    }
+
+    public async connect(livekitUrl: string, token: string, roomName: string): Promise<void> {
+        await this.disconnect();
+
+        this.error = null;
+        this.roomName = roomName;
+
+        const room = new Room({
+            adaptiveStream: false, // Mantém resolução máxima sem rebaixar automaticamente
+            dynacast: false,
+            stopLocalTrackOnUnpublish: true,
+        });
+
+        this.room = room;
+        this.bindRoomEvents(room);
+
+        try {
+            await room.connect(livekitUrl, token, {
+                autoSubscribe: true,
+            });
+            this.emit();
+        } catch (err) {
+            this.error = err instanceof Error ? err.message : String(err);
+            await this.disconnect(false);
+            this.emit();
+            throw err;
+        }
+    }
+
+    private bindRoomEvents(room: Room) {
+        const refresh = () => this.emit();
+
+        room.on(RoomEvent.ConnectionStateChanged, refresh);
+        room.on(RoomEvent.ParticipantConnected, refresh);
+        room.on(RoomEvent.ParticipantDisconnected, refresh);
+        room.on(RoomEvent.TrackSubscribed, (_track: RemoteTrack, _pub: RemoteTrackPublication, _p: RemoteParticipant) => {
+            refresh();
+        });
+        room.on(RoomEvent.TrackUnsubscribed, refresh);
+        room.on(RoomEvent.TrackPublished, refresh);
+        room.on(RoomEvent.TrackUnpublished, refresh);
+        room.on(RoomEvent.LocalTrackPublished, refresh);
+        room.on(RoomEvent.LocalTrackUnpublished, refresh);
+        room.on(RoomEvent.Disconnected, () => {
+            this.cleanupLocalStream();
+            this.emit();
+        });
+    }
+
+    public async startScreenShare(options: StreamPublishOptions): Promise<void> {
+        if (!this.room || this.room.state !== ConnectionState.Connected) {
+            throw new Error("Conecte-se à sala antes de iniciar a transmissão.");
+        }
+
+        await this.stopScreenShare();
+        this.error = null;
+
+        const { width, height } = RESOLUTION_MAP[options.resolution];
+        let mediaStream: MediaStream;
+
+        try {
+            if (options.desktopSourceId) {
+                // Captura via Electron desktopCapturer (Discord Desktop)
+                mediaStream = await this.captureViaElectron(options.desktopSourceId, width, height, options.fps, options.includeAudio);
+            } else {
+                // Captura padrão do navegador / Vesktop
+                mediaStream = await navigator.mediaDevices.getDisplayMedia({
+                    video: {
+                        width: { ideal: width },
+                        height: { ideal: height },
+                        frameRate: { ideal: options.fps, max: options.fps },
+                    },
+                    audio: options.includeAudio
+                        ? {
+                              echoCancellation: false,
+                              noiseSuppression: false,
+                              autoGainControl: false,
+                          }
+                        : false,
+                });
+            }
+        } catch (err) {
+            this.error = `Erro ao capturar tela: ${err instanceof Error ? err.message : String(err)}`;
+            this.emit();
+            throw err;
+        }
+
+        this.localMediaStream = mediaStream;
+
+        const videoTrack = mediaStream.getVideoTracks()[0];
+        const audioTrack = mediaStream.getAudioTracks()[0];
+
+        if (!videoTrack) {
+            this.cleanupLocalStream();
+            throw new Error("Nenhuma trilha de vídeo foi retornada na captura.");
+        }
+
+        // Otimiza encoder para movimento (jogos) ou nitidez (texto/código)
+        if ("contentHint" in videoTrack) {
+            videoTrack.contentHint = options.contentHint;
+        }
+
+        // Se o usuário clicar em "Parar compartilhamento" na barra do sistema
+        videoTrack.onended = () => {
+            void this.stopScreenShare();
+        };
+
+        try {
+            const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
+                name: "custom-screen-video",
+                source: Track.Source.ScreenShare,
+                simulcast: false,
+                videoCodec: options.codec,
+                videoEncoding: {
+                    maxBitrate: Math.round(options.bitrateMbps * 1_000_000),
+                    maxFramerate: options.fps,
+                },
+                degradationPreference:
+                    options.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution",
+            });
+            this.localPublications.push(videoPub);
+
+            if (audioTrack) {
+                const audioPub = await this.room.localParticipant.publishTrack(audioTrack, {
+                    name: "custom-screen-audio",
+                    source: Track.Source.ScreenShareAudio,
+                    dtx: false,
+                    red: true,
+                    forceStereo: true,
+                    audioPreset: {
+                        maxBitrate: 128_000,
+                    },
+                });
+                this.localPublications.push(audioPub);
+            }
+        } catch (err) {
+            this.error = `Erro ao publicar stream: ${err instanceof Error ? err.message : String(err)}`;
+            await this.stopScreenShare();
+            throw err;
+        }
+
+        this.emit();
+    }
+
+    private async captureViaElectron(
+        sourceId: string,
+        width: number,
+        height: number,
+        fps: number,
+        includeAudio: boolean
+    ): Promise<MediaStream> {
+        const videoConstraints = {
+            mandatory: {
+                chromeMediaSource: "desktop",
+                chromeMediaSourceId: sourceId,
+                maxWidth: width,
+                maxHeight: height,
+                maxFrameRate: fps,
+            },
+        };
+
+        // Tenta com áudio do sistema se solicitado; se o SO não suportar (ex: Linux sem loopback), faz fallback só para vídeo
+        if (includeAudio) {
+            try {
+                return await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        mandatory: {
+                            chromeMediaSource: "desktop",
+                        },
+                    } as MediaTrackConstraints,
+                    video: videoConstraints as MediaTrackConstraints,
+                });
+            } catch {
+                // Fallback sem áudio
+            }
+        }
+
+        return navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: videoConstraints as MediaTrackConstraints,
+        });
+    }
+
+    public async stopScreenShare(): Promise<void> {
+        if (this.room) {
+            for (const pub of this.localPublications) {
+                try {
+                    if (pub.track) {
+                        await this.room.localParticipant.unpublishTrack(pub.track, true);
+                    }
+                } catch {
+                    // Ignora se já foi despublicada
+                }
+            }
+        }
+        this.localPublications = [];
+        this.cleanupLocalStream();
+        this.emit();
+    }
+
+    private cleanupLocalStream() {
+        if (this.localMediaStream) {
+            for (const track of this.localMediaStream.getTracks()) {
+                track.onended = null;
+                track.stop();
+            }
+            this.localMediaStream = null;
+        }
+    }
+
+    public async disconnect(clearError = true): Promise<void> {
+        await this.stopScreenShare();
+        if (this.room) {
+            try {
+                await this.room.disconnect();
+            } catch {
+                // Ignora erro no disconnect
+            }
+            this.room = null;
+        }
+        this.roomName = null;
+        if (clearError) this.error = null;
+        this.emit();
+    }
+
+    /**
+     * Lê estatísticas WebRTC em tempo real (resolução, FPS, bitrate, codec)
+     * de uma track remota ou da transmissão local.
+     */
+    public async getVideoStats(
+        remoteTrack: RemoteTrack | null,
+        prevBytesRef: { bytes: number; timestamp: number }
+    ): Promise<StreamStats | null> {
+        try {
+            let report: RTCStatsReport | undefined;
+
+            if (remoteTrack) {
+                report = await remoteTrack.getRTCStatsReport();
+            } else if (this.localPublications[0]?.track) {
+                report = await this.localPublications[0].track.getRTCStatsReport();
+            }
+
+            if (!report) return null;
+
+            let width = 0;
+            let height = 0;
+            let fps = 0;
+            let bytes = 0;
+            let timestamp = 0;
+            let codecId = "";
+            const codecs = new Map<string, string>();
+
+            report.forEach((stat: any) => {
+                if (stat.type === "codec" && stat.mimeType) {
+                    codecs.set(stat.id, stat.mimeType.replace("video/", ""));
+                }
+                if (
+                    (remoteTrack && stat.type === "inbound-rtp" && stat.kind === "video") ||
+                    (!remoteTrack && stat.type === "outbound-rtp" && stat.kind === "video")
+                ) {
+                    width = stat.frameWidth || width;
+                    height = stat.frameHeight || height;
+                    fps = Math.round(stat.framesPerSecond || 0);
+                    bytes = remoteTrack ? stat.bytesReceived || 0 : stat.bytesSent || 0;
+                    timestamp = stat.timestamp || Date.now();
+                    codecId = stat.codecId || "";
+                }
+            });
+
+            let bitrateKbps = 0;
+            if (prevBytesRef.timestamp > 0 && timestamp > prevBytesRef.timestamp && bytes >= prevBytesRef.bytes) {
+                const deltaBits = (bytes - prevBytesRef.bytes) * 8;
+                const deltaSec = (timestamp - prevBytesRef.timestamp) / 1000;
+                bitrateKbps = Math.round(deltaBits / deltaSec / 1000);
+            }
+
+            prevBytesRef.bytes = bytes;
+            prevBytesRef.timestamp = timestamp;
+
+            return {
+                width,
+                height,
+                fps,
+                bitrateKbps,
+                codec: codecs.get(codecId) || "—",
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    public getActiveParticipantList(): Participant[] {
+        if (!this.room) return [];
+        return [this.room.localParticipant, ...this.room.remoteParticipants.values()];
+    }
+}
