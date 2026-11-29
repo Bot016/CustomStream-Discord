@@ -145,6 +145,10 @@ export class CustomStreamManager {
             adaptiveStream: false, // Mantém resolução máxima sem rebaixar automaticamente
             dynacast: false,
             stopLocalTrackOnUnpublish: true,
+            publishDefaults: {
+                simulcast: false,
+                backupCodec: false,
+            },
         });
 
         this.room = room;
@@ -254,18 +258,24 @@ export class CustomStreamManager {
             const maxBitrateBps = Math.round(options.bitrateMbps * 1_000_000);
             const degradationPref =
                 options.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution";
+            const encoding = {
+                maxBitrate: maxBitrateBps,
+                maxFramerate: options.fps,
+                priority: "high" as const,
+            };
 
+            // CRÍTICO no livekit-client: para source === ScreenShare, ele IGNORA videoEncoding
+            // e lê APENAS screenShareEncoding! Sem isso, cai no preset padrão (5-15 fps / ~1-2 Mbps).
+            // backupCodec: false impede o LiveKit de enviar fallback em VP8 quando você escolhe H.264/VP9/AV1.
             const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
                 name: "custom-screen-video",
                 source: Track.Source.ScreenShare,
                 simulcast: false,
+                backupCodec: false,
                 videoCodec: options.codec,
                 scalabilityMode: "L1T1",
-                videoEncoding: {
-                    maxBitrate: maxBitrateBps,
-                    maxFramerate: options.fps,
-                    priority: "high",
-                },
+                videoEncoding: encoding,
+                screenShareEncoding: encoding,
                 degradationPreference: degradationPref,
             });
             this.localPublications.push(videoPub);
