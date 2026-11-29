@@ -17,7 +17,7 @@ import { ScreenshareIcon } from "@components/Icons";
 import { Logger } from "@utils/Logger";
 import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { findByProps } from "@webpack";
-import { FluxDispatcher, Menu, openModal, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
+import { FluxDispatcher, Menu, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
 import { ConnectionState, VideoCodec } from "livekit-client";
 
 import { GoLiveModal } from "./GoLiveModal";
@@ -108,6 +108,7 @@ interface UiState {
     selectedChannelId: string | null;
     watchingUserId: string | null;
     showSelfPreview: boolean;
+    goLiveModalOpen: boolean;
 }
 
 const uiState: UiState = {
@@ -115,6 +116,7 @@ const uiState: UiState = {
     selectedChannelId: null,
     watchingUserId: null,
     showSelfPreview: false,
+    goLiveModalOpen: false,
 };
 
 const uiListeners = new Set<() => void>();
@@ -238,42 +240,13 @@ function closeViewer() {
 function openGoLiveModal() {
     const channelId = SelectedChannelStore.getVoiceChannelId();
     if (!channelId) return;
+    uiState.goLiveModalOpen = true;
+    emitUi();
+}
 
-    const snap = manager.getSnapshot();
-
-    openModal((modalProps: any) => (
-        <div className="cs-modal-backdrop" onClick={modalProps.onClose}>
-            <GoLiveModal
-                initialOptions={{
-                    resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
-                    fps: Number(settings.store.defaultFps) || 60,
-                    bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
-                    codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
-                    contentHint: "motion",
-                    includeAudio: true,
-                }}
-                isCurrentlySharing={snap.isSharing}
-                onLoadDesktopSources={requestDesktopSources}
-                onStartShare={async (opts: StreamPublishOptions) => {
-                    const currentVc = SelectedChannelStore.getVoiceChannelId();
-                    if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
-                    if (!settings.store.roomSecret.trim()) {
-                        throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
-                    }
-                    await connectToVoiceRoom(currentVc);
-                    await manager.startScreenShare(opts);
-                    uiState.showSelfPreview = true;
-                    emitUi();
-                }}
-                onStopShare={async () => {
-                    await manager.stopScreenShare();
-                    uiState.showSelfPreview = false;
-                    emitUi();
-                }}
-                onClose={modalProps.onClose}
-            />
-        </div>
-    ));
+function closeGoLiveModal() {
+    uiState.goLiveModalOpen = false;
+    emitUi();
 }
 
 function syncChannelState() {
@@ -334,26 +307,61 @@ function handleKeyDown(e: KeyboardEvent) {
 
 function StageRoot() {
     const ui = useUiState();
+    const snap = manager.getSnapshot();
 
     return (
-        <StreamStage
-            manager={manager}
-            voiceChannelId={ui.voiceChannelId}
-            selectedChannelId={ui.selectedChannelId}
-            watchingUserId={ui.watchingUserId}
-            showSelfPreview={ui.showSelfPreview}
-            onSelectWatchUser={id => {
-                uiState.watchingUserId = id;
-                emitUi();
-            }}
-            onCloseViewer={closeViewer}
-            onOpenGoLiveModal={openGoLiveModal}
-            onStopSharing={() => {
-                void manager.stopScreenShare();
-                uiState.showSelfPreview = false;
-                emitUi();
-            }}
-        />
+        <>
+            <StreamStage
+                manager={manager}
+                voiceChannelId={ui.voiceChannelId}
+                selectedChannelId={ui.selectedChannelId}
+                watchingUserId={ui.watchingUserId}
+                showSelfPreview={ui.showSelfPreview}
+                onSelectWatchUser={id => {
+                    uiState.watchingUserId = id;
+                    emitUi();
+                }}
+                onCloseViewer={closeViewer}
+                onOpenGoLiveModal={openGoLiveModal}
+                onStopSharing={() => {
+                    void manager.stopScreenShare();
+                    uiState.showSelfPreview = false;
+                    emitUi();
+                }}
+            />
+
+            {ui.goLiveModalOpen && (
+                <GoLiveModal
+                    initialOptions={{
+                        resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
+                        fps: Number(settings.store.defaultFps) || 60,
+                        bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
+                        codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
+                        contentHint: "motion",
+                        includeAudio: true,
+                    }}
+                    isCurrentlySharing={snap.isSharing}
+                    onLoadDesktopSources={requestDesktopSources}
+                    onStartShare={async (opts: StreamPublishOptions) => {
+                        const currentVc = SelectedChannelStore.getVoiceChannelId();
+                        if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
+                        if (!settings.store.roomSecret.trim()) {
+                            throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
+                        }
+                        await connectToVoiceRoom(currentVc);
+                        await manager.startScreenShare(opts);
+                        uiState.showSelfPreview = true;
+                        emitUi();
+                    }}
+                    onStopShare={async () => {
+                        await manager.stopScreenShare();
+                        uiState.showSelfPreview = false;
+                        emitUi();
+                    }}
+                    onClose={closeGoLiveModal}
+                />
+            )}
+        </>
     );
 }
 
