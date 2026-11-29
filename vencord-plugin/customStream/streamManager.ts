@@ -92,50 +92,75 @@ const textDecoder = new TextDecoder();
 
 /**
  * Ordena e aplica setCodecPreferences no RTCRtpTransceiver ANTES do createOffer()
- * para garantir que o SDP Offer negocie exatamente o codec escolhido (evita o bug
- * de singlePeerConnection/race onde AddTrack pede video/h264 mas o SDP sai em video/VP8).
+ * para garantir que o SDP Offer negocie exatamente o codec escolhido (evita
+ * descompasso onde AddTrack pede video/h264 mas o SDP sai em video/VP8).
  */
 function applyTransceiverCodecPreference(room: Room, sender: RTCRtpSender, codec: VideoCodec) {
     try {
         const transceivers: RTCRtpTransceiver[] | undefined =
             (room as any)?.engine?.pcManager?.publisher?.getTransceivers?.();
         const transceiver = transceivers?.find(t => t.sender === sender);
-        if (!transceiver || typeof transceiver.setCodecPreferences !== "function") return;
-
-        const caps = RTCRtpSender.getCapabilities?.("video")?.codecs;
-        if (!caps || caps.length === 0) return;
+        if (!transceiver || typeof transceiver.setCodecPreferences !== "function") {
+            console.warn("[CustomStream] setCodecPreferences indisponível para transceiver", {
+                codec,
+                transceiverCount: transceivers?.length ?? 0,
+            });
+            return;
+        }
 
         const targetMime = `video/${String(codec).toLowerCase()}`;
-        let matching = caps.filter(c => c.mimeType.toLowerCase() === targetMime);
-        if (matching.length === 0) return;
+        const scoreH264 = (c: any): number => {
+            const fmtp = String(c.sdpFmtpLine || "").toLowerCase();
+            const pm = fmtp.includes("packetization-mode=1") ? 0 : 1;
+            if (fmtp.includes("profile-level-id=42e0")) return 0 + pm;
+            if (fmtp.includes("profile-level-id=4200")) return 2 + pm;
+            if (fmtp.includes("profile-level-id=4d00")) return 4 + pm;
+            return 10 + pm;
+        };
 
-        // Para H.264, prioriza perfis universais (42e01f / 42001f / 4d001f com packetization-mode=1)
-        // suportados simultaneamente por GPU Windows/Mac e Vesktop Linux (evita High 64001f incompatível)
-        if (targetMime === "video/h264") {
-            const scoreH264 = (c: any): number => {
-                const fmtp = String(c.sdpFmtpLine || "").toLowerCase();
-                const pm = fmtp.includes("packetization-mode=1") ? 0 : 1;
-                if (fmtp.includes("profile-level-id=42e0")) return 0 + pm;
-                if (fmtp.includes("profile-level-id=4200")) return 2 + pm;
-                if (fmtp.includes("profile-level-id=4d00")) return 4 + pm;
-                return 10 + pm;
-            };
-            matching = [...matching].sort((a, b) => scoreH264(a) - scoreH264(b));
+        const buildCandidates = (caps: RTCRtpCodec[] | undefined) => {
+            if (!caps || caps.length === 0) return [];
+            let matching = caps.filter(c => c.mimeType.toLowerCase() === targetMime);
+            if (matching.length === 0) return [];
+            if (targetMime === "video/h264") {
+                matching = [...matching].sort((a, b) => scoreH264(a) - scoreH264(b));
+            }
+            const rtx = caps.filter(c => c.mimeType.toLowerCase() === "video/rtx");
+            const auxMimes = new Set(["video/rtx", "video/red", "video/ulpfec", "video/flexfec-03"]);
+            const aux = caps.filter(c => auxMimes.has(c.mimeType.toLowerCase()));
+            const rest = caps.filter(c => !matching.includes(c) && !aux.includes(c));
+            return [
+                { label: "strict+rtx", list: [...matching, ...rtx] },
+                { label: "strict-only", list: [...matching] },
+                { label: "ordered-all", list: [...matching, ...aux, ...rest] },
+            ];
+        };
+
+        const senderCaps = RTCRtpSender.getCapabilities?.("video")?.codecs;
+        const receiverCaps = RTCRtpReceiver.getCapabilities?.("video")?.codecs;
+        const attempts = [
+            ...buildCandidates(senderCaps).map(a => ({ ...a, src: "sender" })),
+            ...buildCandidates(receiverCaps).map(a => ({ ...a, src: "receiver" })),
+        ];
+
+        let lastErr: unknown = null;
+        for (const attempt of attempts) {
+            try {
+                transceiver.setCodecPreferences(attempt.list);
+                console.info(
+                    `[CustomStream] setCodecPreferences aplicado (${attempt.src}/${attempt.label}) para ${targetMime}:`,
+                    attempt.list.slice(0, 4).map(c => `${c.mimeType}${c.sdpFmtpLine ? `(${c.sdpFmtpLine})` : ""}`)
+                );
+                return;
+            } catch (err) {
+                lastErr = err;
+            }
         }
-
-        const auxMimes = new Set(["video/rtx", "video/red", "video/ulpfec", "video/flexfec-03"]);
-        const aux = caps.filter(c => auxMimes.has(c.mimeType.toLowerCase()));
-        const rest = caps.filter(c => !matching.includes(c) && !aux.includes(c));
-
-        try {
-            // Exige somente o codec escolhido + RTX/FEC neste transceiver (impede VP8 de entrar no lugar de H.264)
-            transceiver.setCodecPreferences([...matching, ...aux]);
-        } catch {
-            // Fallback: mantém todos os codecs, mas com o escolhido em primeiro lugar
-            transceiver.setCodecPreferences([...matching, ...aux, ...rest]);
+        if (lastErr) {
+            console.warn("[CustomStream] Falha ao aplicar setCodecPreferences:", lastErr);
         }
-    } catch {
-        // Ignora caso o ambiente não suporte setCodecPreferences
+    } catch (err) {
+        console.warn("[CustomStream] Erro inesperado em applyTransceiverCodecPreference:", err);
     }
 }
 
@@ -235,6 +260,9 @@ export class CustomStreamManager {
         const room = new Room({
             adaptiveStream: false,
             dynacast: false,
+            // Usa Dual PeerConnection (/rtc) em vez de Single PC (/rtc/v1) para evitar o bug
+            // no livekit-server 1.13 + client 2.25 onde publish H.264 negocia VP8 no SDP e falha
+            singlePeerConnection: false,
             stopLocalTrackOnUnpublish: true,
             publishDefaults: {
                 simulcast: false,
