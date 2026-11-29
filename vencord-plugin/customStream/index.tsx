@@ -282,14 +282,21 @@ function handleDocumentClickCapture(e: MouseEvent) {
     if (!SelectedChannelStore.getVoiceChannelId()) return;
 
     const target = e.target as HTMLElement | null;
-    const btn = target?.closest("button");
+    const btn = target?.closest("button, [role='button']") as HTMLElement | null;
     if (!btn) return;
 
     // Ignora botões internos do próprio CustomStream
-    if (btn.closest(".cs-modal, .cs-stage, .cs-panel-bar")) return;
+    if (btn.closest(".cs-modal, .cs-stage, .cs-panel-bar, .cs-tile-overlay")) return;
 
-    const ariaLabel = btn.getAttribute("aria-label") || "";
-    if (/compartilhar.{0,15}tela|share.{0,15}screen|transmitir.{0,15}tela/i.test(ariaLabel)) {
+    const labels = [
+        btn.getAttribute("aria-label") || "",
+        btn.getAttribute("title") || "",
+        btn.querySelector("[aria-label]")?.getAttribute("aria-label") || "",
+        btn.parentElement?.getAttribute("aria-label") || "",
+        btn.textContent?.trim() || "",
+    ].join(" ");
+
+    if (/compartilh\w*.{0,20}tela|share.{0,20}screen|transmit\w*.{0,20}tela/i.test(labels)) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
