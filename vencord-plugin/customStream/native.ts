@@ -122,7 +122,9 @@ function ensureLocalBridge(targetIp: string, targetPort: number, targetHostname:
             );
 
             upstream.on("error", () => clientSocket.destroy());
+            upstream.on("close", () => clientSocket.destroy());
             clientSocket.on("error", () => upstream.destroy());
+            clientSocket.on("close", () => upstream.destroy());
         });
 
         server.on("error", reject);
@@ -274,6 +276,17 @@ export async function requestStreamToken(
             ok: false,
             error: detail ? `${msg} (${detail})` : msg,
         };
+    }
+}
+
+export function closeLocalBridge(_: IpcMainInvokeEvent): void {
+    if (activeBridge) {
+        try {
+            activeBridge.server.close();
+        } catch {
+            // Ignora
+        }
+        activeBridge = null;
     }
 }
 

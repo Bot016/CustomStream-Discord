@@ -126,9 +126,31 @@
 }
 
 .cs-chip-name {
+    flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.cs-chip-count {
+    font-size: 11px;
+    color: #b5bac1;
+    flex-shrink: 0;
+}
+
+.cs-chip-close {
+    border: none;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.cs-chip-close:hover {
+    background: #da373c;
 }
 
 /* ===== Selo "AO VIVO" ===== */
@@ -212,7 +234,33 @@
     top: 10px;
     right: 10px;
     z-index: 5;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     pointer-events: none;
+}
+
+.cs-viewers-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #f2f3f5;
+    font-size: 11px;
+    font-weight: 700;
+    pointer-events: auto;
+}
+
+.cs-connecting-stream {
+    position: absolute;
+    z-index: 3;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #dbdee1;
+    font-size: 12px;
+    font-weight: 600;
 }
 
 /* No modo Foco (tile ocupa a altura toda), afasta selo e stats do cabeçalho do Discord */
@@ -528,6 +576,46 @@
     text-transform: uppercase;
     letter-spacing: 0.03em;
     color: #b5bac1;
+}
+
+.cs-presets-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.cs-preset-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cs-preset-btn {
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 999px;
+    padding: 4px 10px;
+    background: #1e1f22;
+    color: #dbdee1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.cs-preset-btn:hover {
+    border-color: #5865f2;
+    color: #ffffff;
+}
+
+.cs-warn-box {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(240, 178, 50, 0.14);
+    border: 1px solid rgba(240, 178, 50, 0.4);
+    color: #ffd982;
+    font-size: 11px;
+    line-height: 1.4;
 }
 
 .cs-pill-row {

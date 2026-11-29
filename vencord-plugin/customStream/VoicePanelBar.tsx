@@ -1,8 +1,7 @@
 /*
  * CustomStream - Componentes nativos integrados ao Discord:
- * 1. VoicePanelBar: aparece acima do AccountPanel APENAS quando você está transmitindo
- *    ou há erro de conexão (quando inativo, o Discord fica 100% idêntico ao original).
- * 2. VoiceLiveBadge: selo "AO VIVO" ao lado do usuário na lista do canal de voz.
+ * 1. VoicePanelBar: barra dedicada acima do AccountPanel (botão Transmitir, espectadores e lista ao vivo)
+ * 2. VoiceLiveBadge: selo "AO VIVO" ao lado do usuário na lista do canal de voz
  */
 
 import { React, UserStore } from "@webpack/common";
@@ -16,6 +15,7 @@ export interface VoicePanelBarProps {
     watchingUserId: string | null;
     onOpenGoLiveModal: () => void;
     onWatchUser: (userId: string) => void;
+    onStopWatchingUser: (userId: string) => void;
     onStopSharing: () => void;
     onReconnect: () => void;
 }
@@ -26,6 +26,7 @@ export function VoicePanelBar({
     watchingUserId,
     onOpenGoLiveModal,
     onWatchUser,
+    onStopWatchingUser,
     onStopSharing,
     onReconnect,
 }: VoicePanelBarProps) {
@@ -37,6 +38,8 @@ export function VoicePanelBar({
 
     const isConnected = state.connectionState === ConnectionState.Connected;
     const isConnecting = state.connectionState === ConnectionState.Connecting;
+    const selfId = UserStore.getCurrentUser()?.id;
+    const selfViewers = selfId ? state.viewersByStreamer[selfId] || [] : [];
 
     return (
         <div className={`cs-panel-bar ${state.isSharing ? "cs-panel-live" : ""}`}>
@@ -55,7 +58,9 @@ export function VoicePanelBar({
                     />
                     <span className="cs-panel-label">
                         {state.isSharing
-                            ? "Transmitindo tela"
+                            ? selfViewers.length > 0
+                                ? `Ao vivo · 👁 ${selfViewers.length}`
+                                : "Transmitindo tela"
                             : isConnected
                             ? "CustomStream"
                             : isConnecting
@@ -108,17 +113,32 @@ export function VoicePanelBar({
                 <div className="cs-panel-streams">
                     {state.remoteStreams.map(s => {
                         const isWatching = watchingUserId === s.participantId;
+                        const viewers = state.viewersByStreamer[s.participantId] || [];
                         return (
-                            <button
-                                type="button"
+                            <div
                                 key={s.participantId}
                                 className={`cs-panel-stream-chip ${isWatching ? "cs-chip-active" : ""}`}
                                 onClick={() => onWatchUser(s.participantId)}
-                                title={`Assistir ${s.displayName}`}
+                                title={isWatching ? `Assistindo ${s.displayName}` : `Assistir ${s.displayName}`}
+                                role="button"
                             >
                                 <span className="cs-live-pill">AO VIVO</span>
                                 <span className="cs-chip-name">{s.displayName}</span>
-                            </button>
+                                {viewers.length > 0 && <span className="cs-chip-count">👁 {viewers.length}</span>}
+                                {isWatching && (
+                                    <button
+                                        type="button"
+                                        className="cs-chip-close"
+                                        onClick={e => {
+                                            e.stopPropagation();
+                                            onStopWatchingUser(s.participantId);
+                                        }}
+                                        title="Parar de assistir"
+                                    >
+                                        ✕
+                                    </button>
+                                )}
+                            </div>
                         );
                     })}
                 </div>
@@ -141,7 +161,7 @@ export function VoiceLiveBadge({ manager, userId, onWatchUser, onOpenSelfPreview
 
     const currentUserId = UserStore.getCurrentUser()?.id;
     const isSelfLive = state.isSharing && currentUserId === userId;
-    const isRemoteLive = state.remoteStreams.some(s => s.participantId === userId);
+    const isRemoteLive = state.remoteStreams.some(s => s.participantId === userId && s.hasVideo);
 
     if (!isSelfLive && !isRemoteLive) return null;
 

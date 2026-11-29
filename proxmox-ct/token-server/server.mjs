@@ -55,6 +55,37 @@ function readJsonBody(req, maxBytes = 16 * 1024) {
     });
 }
 
+// Rate-limit simples contra força bruta em /api/token (máx 10 erros por IP em 5 min)
+const failedAttempts = new Map();
+const MAX_FAILS = 10;
+const WINDOW_MS = 5 * 60 * 1000;
+
+function getClientIp(req) {
+    const fwd = req.headers["x-forwarded-for"];
+    if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0].trim();
+    return req.socket?.remoteAddress || "unknown";
+}
+
+function isRateLimited(ip) {
+    const entry = failedAttempts.get(ip);
+    if (!entry) return false;
+    if (Date.now() > entry.resetAt) {
+        failedAttempts.delete(ip);
+        return false;
+    }
+    return entry.count >= MAX_FAILS;
+}
+
+function recordFailure(ip) {
+    const now = Date.now();
+    const entry = failedAttempts.get(ip);
+    if (!entry || now > entry.resetAt) {
+        failedAttempts.set(ip, { count: 1, resetAt: now + WINDOW_MS });
+    } else {
+        entry.count += 1;
+    }
+}
+
 const server = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
         return sendJson(res, 204, {});
@@ -65,13 +96,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && req.url === "/api/token") {
+        const ip = getClientIp(req);
+        if (isRateLimited(ip)) {
+            return sendJson(res, 429, { error: "Muitas tentativas incorretas. Aguarde alguns minutos." });
+        }
+
         try {
             const body = await readJsonBody(req);
             const { secret, roomName, identity, displayName } = body || {};
 
             if (!secret || !safeEqual(secret, ROOM_SECRET)) {
+                recordFailure(ip);
                 return sendJson(res, 401, { error: "Senha do grupo incorreta." });
             }
+
+            failedAttempts.delete(ip);
 
             if (!roomName || !identity || typeof roomName !== "string" || typeof identity !== "string") {
                 return sendJson(res, 400, { error: "roomName e identity são obrigatórios." });
@@ -80,7 +119,7 @@ const server = http.createServer(async (req, res) => {
             const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
                 identity: identity.slice(0, 64),
                 name: String(displayName || identity).slice(0, 64),
-                ttl: "6h",
+                ttl: "24h",
             });
 
             at.addGrant({

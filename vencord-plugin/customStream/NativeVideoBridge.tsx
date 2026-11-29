@@ -1,21 +1,22 @@
 /*
- * CustomStream - NativeVideoBridge
+ * CustomStream - NativeVideoBridge (Performance Edition)
  *
- * Combina o melhor dos dois mundos (zero crash, 100% visual nativo do Discord):
- * 1. Faz ChannelRTCStore.getMode(channelId) retornar "video" enquanto houver stream ativa,
- *    fazendo o próprio Discord expandir a DM / servidor para a grade real de vídeo
- *    (com Foco, Tela Cheia, Popout e PiP 100% nativos do Discord!).
- * 2. Monta o card de transmissão diretamente DENTRO do tile nativo ([class*="tile_"])
- *    daquele usuário na grade:
- *    - Antes de assistir: card estilo Discord com botão "Assistir transmissão" + selo AO VIVO (áudio mudo).
- *    - Ao clicar em "Assistir transmissão": vídeo ao vivo + áudio + volume + Stats dentro do próprio card
- *      (clicar no vídeo alterna o Modo Foco nativo do Discord!).
+ * - ChannelRTCStore.getMode(channelId) -> "video" quando há stream ativa (grade/foco/PiP nativos do Discord)
+ * - Assinatura sob demanda: 0 kbps e 0% GPU/CPU antes de clicar em "Assistir transmissão"
+ * - Contador de espectadores (👁 N) em tempo real + troca HD/SD quando Simulcast estiver ativo
+ * - Cliques no vídeo passam direto para o Discord (Foco ↔ Grade / botão de participantes)
  */
 
 import { Logger } from "@utils/Logger";
 import { ChannelRTCStore, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
 
-import type { CustomStreamManager, RemoteScreenStream, StreamStateSnapshot, StreamStats } from "./streamManager";
+import type {
+    CustomStreamManager,
+    RemoteScreenStream,
+    StreamStateSnapshot,
+    StreamStats,
+    ViewerQualityMode,
+} from "./streamManager";
 
 const bridgeLogger = new Logger("CustomStreamBridge");
 const SNOWFLAKE_RE = /^\d{17,20}$/;
@@ -24,7 +25,6 @@ let activeManager: CustomStreamManager | null = null;
 let bridgeInstalled = false;
 let origGetMode: ((channelId: string) => string) | null = null;
 
-// ===== Controle de quem o usuário está assistindo + áudio (só toca áudio de quem você clicou "Assistir") =====
 interface ViewerPref {
     watching: boolean;
     volume: number;
@@ -40,6 +40,18 @@ function emitViewerChange() {
     for (const fn of viewerListeners) fn();
 }
 
+export function subscribeViewerPrefs(listener: () => void): () => void {
+    viewerListeners.add(listener);
+    return () => viewerListeners.delete(listener);
+}
+
+export function getActiveWatchingUserId(): string | null {
+    for (const [uid, pref] of viewerPrefs.entries()) {
+        if (pref.watching) return uid;
+    }
+    return null;
+}
+
 export function getViewerPref(userId: string): ViewerPref {
     let pref = viewerPrefs.get(userId);
     if (!pref) {
@@ -52,7 +64,11 @@ export function getViewerPref(userId: string): ViewerPref {
 export function setUserWatching(userId: string, watching: boolean) {
     const cur = getViewerPref(userId);
     viewerPrefs.set(userId, { ...cur, watching });
-    if (activeManager) {
+
+    const selfId = UserStore.getCurrentUser()?.id;
+    if (activeManager && userId !== selfId) {
+        // Assina ou cancela assinatura no LiveKit sob demanda (0 kbps quando false!)
+        activeManager.setParticipantSubscribed(userId, watching);
         syncRemoteAudioElements(activeManager.getSnapshot().remoteStreams);
     }
     emitViewerChange();
@@ -69,6 +85,14 @@ function updateViewerPref(userId: string, patch: Partial<ViewerPref>) {
 }
 
 export function resetAllWatching() {
+    const selfId = UserStore.getCurrentUser()?.id;
+    if (activeManager) {
+        for (const [uid, pref] of viewerPrefs.entries()) {
+            if (pref.watching && uid !== selfId) {
+                activeManager.setParticipantSubscribed(uid, false);
+            }
+        }
+    }
     viewerPrefs.clear();
     cleanupAllRemoteAudio();
     emitViewerChange();
@@ -140,7 +164,7 @@ function hasLiveStreamInChannel(channelId: string): boolean {
 
     const snap = activeManager.getSnapshot();
     if (snap.isSharing && snap.localVideoTrack) return true;
-    return snap.remoteStreams.some(r => Boolean(r.videoTrack));
+    return snap.remoteStreams.some(r => r.hasVideo);
 }
 
 export function notifyNativeBridgeChanged() {
@@ -238,7 +262,6 @@ function extractUserIdFromDom(el: HTMLElement): string | null {
 
 function findNativeVideoTiles(): Map<string, HTMLElement> {
     const map = new Map<string, HTMLElement>();
-    // Busca tanto na janela principal quanto em eventuais callContainer/tile da grade
     const roots = Array.from(
         document.querySelectorAll('[class*="callContainer_"], [class*="videoGridWrapper_"], [class*="pictureInPictureVideo_"]')
     ) as HTMLElement[];
@@ -253,7 +276,6 @@ function findNativeVideoTiles(): Map<string, HTMLElement> {
             const rect = el.getBoundingClientRect();
             if (rect.width < 110 || rect.height < 70) continue;
 
-            // Ignora elementos do header no topo da DM
             const rootRect = root.getBoundingClientRect();
             if (rect.top - rootRect.top < 36 && rect.height < 64) continue;
 
@@ -264,13 +286,11 @@ function findNativeVideoTiles(): Map<string, HTMLElement> {
             if (!existing) {
                 map.set(userId, el);
             } else if (existing.contains(el)) {
-                // Mesmo card: prefere o tile interno que preenche o card
                 const exRect = existing.getBoundingClientRect();
                 if (rect.width >= exRect.width * 0.8 && rect.height >= exRect.height * 0.8) {
                     map.set(userId, el);
                 }
             } else {
-                // Dois tiles diferentes pro mesmo usuário (ex: Foco grande + miniatura): escolhe o maior
                 const exRect = existing.getBoundingClientRect();
                 if (rect.width * rect.height > exRect.width * exRect.height) {
                     map.set(userId, el);
@@ -290,6 +310,7 @@ interface NativeTileCardProps {
     isSelf: boolean;
     remoteStream: RemoteScreenStream | null;
     localVideoTrack: MediaStreamTrack | null;
+    viewers: string[];
     onStopSharing: () => void;
     onOpenSettings: () => void;
 }
@@ -302,6 +323,7 @@ function NativeTileCard({
     isSelf,
     remoteStream,
     localVideoTrack,
+    viewers,
     onStopSharing,
     onOpenSettings,
 }: NativeTileCardProps) {
@@ -320,8 +342,6 @@ function NativeTileCard({
         };
     }, []);
 
-    // Detecta hover no tile pai (para permitir pointer-events: none no vídeo sem perder os controles!)
-    // e detecta se o tile está no modo Foco (encostando no topo/rodapé da call) para afastar stats/controles das barras do Discord
     React.useEffect(() => {
         const computed = window.getComputedStyle(container);
         if (computed.position === "static") {
@@ -361,11 +381,12 @@ function NativeTileCard({
 
     const pref = getViewerPref(userId);
     const isWatching = pref.watching;
+    const qualityMode: ViewerQualityMode = manager.getParticipantVideoQuality(userId);
 
-    // Reanexa o vídeo sempre que o container (Grid <-> Foco <-> PiP) ou a track mudar
+    // Só anexa o <video> quando o usuário estiver assistindo (0% GPU/CPU antes de clicar "Assistir")
     React.useEffect(() => {
         const el = videoRef.current;
-        if (!el) return;
+        if (!el || !isWatching) return;
 
         if (remoteStream?.videoTrack) {
             remoteStream.videoTrack.attach(el);
@@ -384,9 +405,8 @@ function NativeTileCard({
         }
 
         el.srcObject = null;
-    }, [container, remoteStream?.videoTrack, isSelf, localVideoTrack]);
+    }, [container, isWatching, remoteStream?.videoTrack, isSelf, localVideoTrack]);
 
-    // Coleta Stats em tempo real enquanto estiver assistindo
     React.useEffect(() => {
         if (!isWatching || !pref.showStats) {
             setStats(null);
@@ -431,6 +451,13 @@ function NativeTileCard({
         }
     };
 
+    const handleToggleQuality = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const next: ViewerQualityMode = qualityMode === "high" ? "low" : "high";
+        manager.setParticipantVideoQuality(userId, next);
+        forceUpdate();
+    };
+
     const card = (
         <div
             ref={cardRef}
@@ -438,21 +465,22 @@ function NativeTileCard({
                 isFocusedTile ? "cs-tile-focused" : ""
             } ${hovered ? "cs-tile-hovered" : ""}`}
         >
-            {/* Vídeo (nítido quando assistindo, ou preview sutil embaçado antes de clicar "Assistir transmissão") */}
-            <video
-                ref={videoRef}
-                className={`cs-tile-video ${isWatching ? "" : "cs-tile-video-blurred"}`}
-                autoPlay
-                playsInline
-                muted
-            />
+            {/* Vídeo só é montado quando isWatching === true (0 kbps / 0 GPU em idle) */}
+            {isWatching && (
+                <video ref={videoRef} className="cs-tile-video" autoPlay playsInline muted />
+            )}
 
-            {/* Selo AO VIVO no canto superior direito (igual ao Discord) */}
+            {/* Topo direito: selo AO VIVO + contador de espectadores */}
             <div className="cs-tile-top-right">
+                {viewers.length > 0 && (
+                    <span className="cs-viewers-pill" title={`Assistindo: ${viewers.join(", ")}`}>
+                        👁 {viewers.length}
+                    </span>
+                )}
                 <span className="cs-live-pill">AO VIVO</span>
             </div>
 
-            {/* Estado ANTES de assistir: botão "Assistir transmissão" igual ao Discord original */}
+            {/* Estado ANTES de assistir: 0 kbps, botão "Assistir transmissão" estilo Discord */}
             {!isWatching && (
                 <div
                     className="cs-watch-prompt"
@@ -463,7 +491,9 @@ function NativeTileCard({
                 >
                     {avatarUrl && <img className="cs-watch-avatar" src={avatarUrl} alt={displayName} />}
                     <div className="cs-watch-caption">
-                        {isSelf ? "Você está transmitindo sua tela" : `${displayName} está ao vivo`}
+                        {isSelf
+                            ? `Você está transmitindo${viewers.length > 0 ? ` · ${viewers.length} assistindo` : ""}`
+                            : `${displayName} está ao vivo`}
                     </div>
                     <div className="cs-watch-actions">
                         <button
@@ -492,14 +522,18 @@ function NativeTileCard({
                 </div>
             )}
 
-            {/* Estado ASSISTINDO: Stats + controles no hover (clicar fora dos botões usa o Foco nativo do Discord!) */}
+            {/* Estado ASSISTINDO */}
             {isWatching && (
                 <>
+                    {!isSelf && !remoteStream?.videoTrack && (
+                        <div className="cs-connecting-stream">Conectando vídeo...</div>
+                    )}
+
                     {pref.showStats && stats && (
                         <div className="cs-native-stats">
                             {stats.width}x{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps ·{" "}
                             {stats.codec}
-                            {stats.encoder ? ` (${stats.encoder})` : ""}
+                            {stats.encoder ? ` (${stats.encoder})` : stats.decoder ? ` (${stats.decoder})` : ""}
                             {stats.limitReason && stats.limitReason !== "none" ? ` · limit:${stats.limitReason}` : ""}
                             {stats.transport ? ` · ${stats.transport}` : ""}
                         </div>
@@ -531,6 +565,17 @@ function NativeTileCard({
                                     title="Volume da transmissão"
                                 />
                             </>
+                        )}
+
+                        {!isSelf && remoteStream?.isSimulcast && (
+                            <button
+                                type="button"
+                                className={`cs-btn ${qualityMode === "high" ? "cs-btn-primary" : "cs-btn-dark"}`}
+                                onClick={handleToggleQuality}
+                                title="Alternar qualidade recebida (HD original / SD 720p)"
+                            >
+                                {qualityMode === "high" ? "HD" : "SD 720p"}
+                            </button>
                         )}
 
                         {isSelf && (
@@ -570,7 +615,6 @@ function NativeTileCard({
                 </>
             )}
 
-            {/* Nome do usuário no canto inferior esquerdo */}
             <div className="cs-tile-name-pill">{displayName}</div>
         </div>
     );
@@ -597,7 +641,7 @@ export function NativeTilePortalHost({
 
     React.useEffect(() => manager.subscribe(setState), [manager]);
 
-    const hasAnyStream = Boolean(voiceChannelId && (state.isSharing || state.remoteStreams.some(r => r.videoTrack)));
+    const hasAnyStream = Boolean(voiceChannelId && (state.isSharing || state.remoteStreams.some(r => r.hasVideo)));
 
     React.useEffect(() => {
         if (!hasAnyStream) {
@@ -671,6 +715,7 @@ export function NativeTilePortalHost({
                     isSelf
                     remoteStream={null}
                     localVideoTrack={state.localVideoTrack}
+                    viewers={state.viewersByStreamer[selfId] || []}
                     onStopSharing={onStopSharing}
                     onOpenSettings={onOpenSettings}
                 />
@@ -679,7 +724,7 @@ export function NativeTilePortalHost({
     }
 
     for (const remote of state.remoteStreams) {
-        if (!remote.videoTrack) continue;
+        if (!remote.hasVideo) continue;
         const tile = tiles.get(remote.participantId);
         if (!tile) continue;
 
@@ -693,6 +738,7 @@ export function NativeTilePortalHost({
                 isSelf={false}
                 remoteStream={remote}
                 localVideoTrack={null}
+                viewers={state.viewersByStreamer[remote.participantId] || []}
                 onStopSharing={onStopSharing}
                 onOpenSettings={onOpenSettings}
             />

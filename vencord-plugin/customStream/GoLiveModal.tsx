@@ -1,5 +1,10 @@
 /*
- * CustomStream - Modal de Transmissão (estilo Go Live nativo do Discord com botões segmentados)
+ * CustomStream - Modal de Transmissão (Performance Edition)
+ *
+ * - Presets rápidos de 1 clique (Jogo 1080p60, Texto 1440p30, Econômico 720p30)
+ * - Lembra automaticamente a última configuração escolhida
+ * - Alerta para a armadilha de 5 FPS em VP9/AV1 no LiveKit+Chromium
+ * - Opção de Simulcast (camada extra 720p30 para amigos em internet lenta)
  */
 
 import { React } from "@webpack/common";
@@ -17,6 +22,8 @@ export interface GoLiveModalProps {
     onClose: () => void;
 }
 
+const STORAGE_KEY = "customStream:lastOptions:v1";
+
 const RESOLUTIONS: { label: string; value: ResolutionPreset }[] = [
     { label: "720p", value: "720p" },
     { label: "1080p", value: "1080p" },
@@ -27,11 +34,30 @@ const RESOLUTIONS: { label: string; value: ResolutionPreset }[] = [
 const FPS_OPTIONS = [30, 60];
 const BITRATE_OPTIONS = [4, 8, 12, 16, 20];
 const CODEC_OPTIONS: { label: string; value: VideoCodec }[] = [
-    { label: "VP8", value: "vp8" },
     { label: "H.264", value: "h264" },
+    { label: "VP8", value: "vp8" },
     { label: "VP9", value: "vp9" },
     { label: "AV1", value: "av1" },
 ];
+
+function loadSavedOptions(fallback: Omit<StreamPublishOptions, "desktopSourceId">) {
+    try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return {
+            resolution: (parsed.resolution || fallback.resolution) as ResolutionPreset,
+            fps: Number(parsed.fps || fallback.fps),
+            bitrateMbps: Number(parsed.bitrateMbps || fallback.bitrateMbps),
+            codec: (parsed.codec || fallback.codec) as VideoCodec,
+            contentHint: (parsed.contentHint || fallback.contentHint) as ContentHintMode,
+            includeAudio: typeof parsed.includeAudio === "boolean" ? parsed.includeAudio : fallback.includeAudio,
+            simulcast: typeof parsed.simulcast === "boolean" ? parsed.simulcast : Boolean(fallback.simulcast),
+        };
+    } catch {
+        return fallback;
+    }
+}
 
 export function GoLiveModal({
     initialOptions,
@@ -41,17 +67,20 @@ export function GoLiveModal({
     onStopShare,
     onClose,
 }: GoLiveModalProps) {
+    const startOpts = React.useMemo(() => loadSavedOptions(initialOptions), [initialOptions]);
+
     const [sources, setSources] = React.useState<DesktopSourceItem[] | null>(null);
     const [loadingSources, setLoadingSources] = React.useState(true);
     const [selectedSourceId, setSelectedSourceId] = React.useState<string | undefined>(undefined);
     const [tab, setTab] = React.useState<"screens" | "windows">("screens");
 
-    const [resolution, setResolution] = React.useState<ResolutionPreset>(initialOptions.resolution);
-    const [fps, setFps] = React.useState<number>(initialOptions.fps);
-    const [bitrateMbps, setBitrateMbps] = React.useState<number>(initialOptions.bitrateMbps);
-    const [codec, setCodec] = React.useState<VideoCodec>(initialOptions.codec);
-    const [contentHint, setContentHint] = React.useState<ContentHintMode>(initialOptions.contentHint);
-    const [includeAudio, setIncludeAudio] = React.useState<boolean>(initialOptions.includeAudio);
+    const [resolution, setResolution] = React.useState<ResolutionPreset>(startOpts.resolution);
+    const [fps, setFps] = React.useState<number>(startOpts.fps);
+    const [bitrateMbps, setBitrateMbps] = React.useState<number>(startOpts.bitrateMbps);
+    const [codec, setCodec] = React.useState<VideoCodec>(startOpts.codec);
+    const [contentHint, setContentHint] = React.useState<ContentHintMode>(startOpts.contentHint);
+    const [includeAudio, setIncludeAudio] = React.useState<boolean>(startOpts.includeAudio);
+    const [simulcast, setSimulcast] = React.useState<boolean>(Boolean(startOpts.simulcast));
 
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
@@ -88,19 +117,55 @@ export function GoLiveModal({
     const windowSources = (sources || []).filter(s => !s.id.startsWith("screen:"));
     const visibleSources = tab === "screens" ? screenSources : windowSources;
 
+    const applyPreset = (preset: "game" | "code" | "eco") => {
+        const osBestCodec: VideoCodec = initialOptions.codec;
+        if (preset === "game") {
+            setResolution("1080p");
+            setFps(60);
+            setBitrateMbps(12);
+            setCodec(osBestCodec);
+            setContentHint("motion");
+        } else if (preset === "code") {
+            setResolution("1440p");
+            setFps(30);
+            setBitrateMbps(8);
+            setCodec(osBestCodec);
+            setContentHint("detail");
+        } else {
+            setResolution("720p");
+            setFps(30);
+            setBitrateMbps(4);
+            setCodec(osBestCodec);
+            setContentHint("motion");
+            setSimulcast(false);
+        }
+    };
+
     const handleGoLive = async (useBrowserPicker = false) => {
         setError(null);
         setBusy(true);
+        const chosen: StreamPublishOptions = {
+            resolution,
+            fps,
+            bitrateMbps,
+            codec,
+            contentHint,
+            includeAudio,
+            simulcast,
+            desktopSourceId: useBrowserPicker ? undefined : selectedSourceId,
+        };
+
         try {
-            await onStartShare({
-                resolution,
-                fps,
-                bitrateMbps,
-                codec,
-                contentHint,
-                includeAudio,
-                desktopSourceId: useBrowserPicker ? undefined : selectedSourceId,
-            });
+            window.localStorage.setItem(
+                STORAGE_KEY,
+                JSON.stringify({ resolution, fps, bitrateMbps, codec, contentHint, includeAudio, simulcast })
+            );
+        } catch {
+            // Ignora erro de localStorage
+        }
+
+        try {
+            await onStartShare(chosen);
             onClose();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -118,6 +183,8 @@ export function GoLiveModal({
             setBusy(false);
         }
     };
+
+    const isSvcCodec = codec === "vp9" || codec === "av1";
 
     return (
         <div
@@ -192,7 +259,20 @@ export function GoLiveModal({
                     )}
 
                     <div className="cs-quality-box">
-                        <div className="cs-quality-title">Qualidade da Transmissão</div>
+                        <div className="cs-presets-header">
+                            <span className="cs-quality-title">Perfis Rápidos</span>
+                            <div className="cs-preset-btns">
+                                <button type="button" className="cs-preset-btn" onClick={() => applyPreset("game")}>
+                                    🎮 Jogo 1080p60
+                                </button>
+                                <button type="button" className="cs-preset-btn" onClick={() => applyPreset("code")}>
+                                    📝 Texto 1440p30
+                                </button>
+                                <button type="button" className="cs-preset-btn" onClick={() => applyPreset("eco")}>
+                                    📶 Econômico 720p30
+                                </button>
+                            </div>
+                        </div>
 
                         <div className="cs-pill-row">
                             <div className="cs-pill-group">
@@ -262,6 +342,12 @@ export function GoLiveModal({
                             </div>
                         </div>
 
+                        {isSvcCodec && (
+                            <div className="cs-warn-box">
+                                ⚠️ VP9 e AV1 podem ficar limitados a 5 FPS no Chromium+LiveKit (modo L1T3). Para 60 FPS lisos, prefira <strong>H.264</strong> (Windows/Mac) ou <strong>VP8</strong> (Linux).
+                            </div>
+                        )}
+
                         <div className="cs-pill-row">
                             <div className="cs-pill-group">
                                 <span className="cs-pill-label">Modo</span>
@@ -284,15 +370,25 @@ export function GoLiveModal({
                             </div>
 
                             <div className="cs-pill-group">
-                                <span className="cs-pill-label">Áudio</span>
-                                <label className="cs-check">
+                                <span className="cs-pill-label">Opções</span>
+                                <label className="cs-check" title="No Windows/Electron captura o som global do sistema (pode dar eco da call)">
                                     <input
                                         type="checkbox"
                                         checked={includeAudio}
                                         onChange={e => setIncludeAudio(e.target.checked)}
                                     />
-                                    Transmitir som
+                                    Som do sistema
                                 </label>
+                                {resolution !== "720p" && (
+                                    <label className="cs-check" title="Envia também uma camada 720p30 leve para amigos em internet lenta alternarem HD/SD">
+                                        <input
+                                            type="checkbox"
+                                            checked={simulcast}
+                                            onChange={e => setSimulcast(e.target.checked)}
+                                        />
+                                        Camada 720p extra (Simulcast)
+                                    </label>
+                                )}
                             </div>
                         </div>
                     </div>

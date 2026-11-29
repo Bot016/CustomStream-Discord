@@ -1,9 +1,11 @@
 /*
- * CustomStream - LiveKit WebRTC Manager
+ * CustomStream - LiveKit WebRTC Manager (Performance Edition)
  *
- * Gerencia conexão na sala (baseada no ID do canal de voz do Discord),
- * captura de tela (getDisplayMedia ou Electron desktopCapturer),
- * publicação com bitrate/codec/contentHint customizados e assinatura dos streams dos amigos.
+ * - Assinatura sob demanda (autoSubscribe: false): 0 kbps até clicar em "Assistir transmissão"
+ * - Simulcast opcional (camada principal + 720p30) com troca HD/SD por espectador
+ * - Contador de espectadores em tempo real via DataChannel
+ * - screenShareEncoding + backupCodec: false + L1T1 para 60 FPS reais e bitrate alto
+ * - Stats completos (resolução, FPS, bitrate, codec, encoder/decoder, limitReason, UDP/TCP)
  */
 
 import {
@@ -17,10 +19,13 @@ import {
     RoomEvent,
     Track,
     VideoCodec,
+    VideoPreset,
+    VideoQuality,
 } from "livekit-client";
 
 export type ResolutionPreset = "720p" | "1080p" | "1440p" | "4k";
 export type ContentHintMode = "motion" | "detail";
+export type ViewerQualityMode = "high" | "low";
 
 export interface StreamPublishOptions {
     resolution: ResolutionPreset;
@@ -29,6 +34,8 @@ export interface StreamPublishOptions {
     codec: VideoCodec;
     contentHint: ContentHintMode;
     includeAudio: boolean;
+    /** Publica camada extra 720p30 para amigos em internet lenta alternarem HD/SD */
+    simulcast?: boolean;
     /** Se informado, usa Electron desktopCapturer com esse sourceId */
     desktopSourceId?: string;
 }
@@ -36,6 +43,10 @@ export interface StreamPublishOptions {
 export interface RemoteScreenStream {
     participantId: string;
     displayName: string;
+    hasVideo: boolean;
+    hasAudio: boolean;
+    isSubscribed: boolean;
+    isSimulcast: boolean;
     videoTrack: RemoteTrack | null;
     audioTrack: RemoteTrack | null;
 }
@@ -47,6 +58,7 @@ export interface StreamStats {
     bitrateKbps: number;
     codec: string;
     encoder?: string;
+    decoder?: string;
     limitReason?: string;
     transport?: string;
 }
@@ -57,6 +69,8 @@ export interface StreamStateSnapshot {
     isSharing: boolean;
     localVideoTrack: MediaStreamTrack | null;
     remoteStreams: RemoteScreenStream[];
+    /** Mapa targetUserId -> nomes dos espectadores assistindo aquela stream */
+    viewersByStreamer: Record<string, string[]>;
     participantCount: number;
     error: string | null;
 }
@@ -70,6 +84,10 @@ const RESOLUTION_MAP: Record<ResolutionPreset, { width: number; height: number }
     "4k": { width: 3840, height: 2160 },
 };
 
+const DATA_TOPIC_WATCH = "cs-watch";
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
 export class CustomStreamManager {
     private room: Room | null = null;
     private listeners = new Set<Listener>();
@@ -77,6 +95,11 @@ export class CustomStreamManager {
     private localPublications: LocalTrackPublication[] = [];
     private roomName: string | null = null;
     private error: string | null = null;
+    // targetStreamerId -> Map<viewerIdentity, viewerDisplayName>
+    private watchersMap = new Map<string, Map<string, string>>();
+    // Quais streamers remotos o usuário local escolheu assistir (para re-assinar se republicarem)
+    private desiredSubscriptions = new Set<string>();
+    private qualityByStreamer = new Map<string, ViewerQualityMode>();
 
     public subscribe(listener: Listener): () => void {
         this.listeners.add(listener);
@@ -96,29 +119,37 @@ export class CustomStreamManager {
 
         if (this.room) {
             for (const participant of this.room.remoteParticipants.values()) {
-                let videoTrack: RemoteTrack | null = null;
-                let audioTrack: RemoteTrack | null = null;
+                let videoPub: RemoteTrackPublication | null = null;
+                let audioPub: RemoteTrackPublication | null = null;
 
                 for (const pub of participant.trackPublications.values()) {
-                    if (!pub.track) continue;
-                    if (pub.source === Track.Source.ScreenShare && pub.track.kind === Track.Kind.Video) {
-                        videoTrack = pub.track;
-                    } else if (
-                        pub.source === Track.Source.ScreenShareAudio &&
-                        pub.track.kind === Track.Kind.Audio
-                    ) {
-                        audioTrack = pub.track;
+                    if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video) {
+                        videoPub = pub;
+                    } else if (pub.source === Track.Source.ScreenShareAudio && pub.kind === Track.Kind.Audio) {
+                        audioPub = pub;
                     }
                 }
 
-                if (videoTrack || audioTrack) {
+                if (videoPub || audioPub) {
+                    const trackInfoSimulcast = Boolean((videoPub as any)?.simulcasted);
                     remoteStreams.push({
                         participantId: participant.identity,
                         displayName: participant.name || participant.identity,
-                        videoTrack,
-                        audioTrack,
+                        hasVideo: Boolean(videoPub),
+                        hasAudio: Boolean(audioPub),
+                        isSubscribed: Boolean(videoPub?.isSubscribed || audioPub?.isSubscribed),
+                        isSimulcast: trackInfoSimulcast,
+                        videoTrack: videoPub?.track ?? null,
+                        audioTrack: audioPub?.track ?? null,
                     });
                 }
+            }
+        }
+
+        const viewersByStreamer: Record<string, string[]> = {};
+        for (const [targetId, viewers] of this.watchersMap.entries()) {
+            if (viewers.size > 0) {
+                viewersByStreamer[targetId] = Array.from(viewers.values());
             }
         }
 
@@ -130,6 +161,7 @@ export class CustomStreamManager {
             isSharing: Boolean(localVideoTrack && localVideoTrack.readyState === "live"),
             localVideoTrack,
             remoteStreams,
+            viewersByStreamer,
             participantCount: this.room ? this.room.remoteParticipants.size + 1 : 0,
             error: this.error,
         };
@@ -140,9 +172,12 @@ export class CustomStreamManager {
 
         this.error = null;
         this.roomName = roomName;
+        this.watchersMap.clear();
+        this.desiredSubscriptions.clear();
+        this.qualityByStreamer.clear();
 
         const room = new Room({
-            adaptiveStream: false, // Mantém resolução máxima sem rebaixar automaticamente
+            adaptiveStream: false,
             dynacast: false,
             stopLocalTrackOnUnpublish: true,
             publishDefaults: {
@@ -155,8 +190,9 @@ export class CustomStreamManager {
         this.bindRoomEvents(room);
 
         try {
+            // Assinatura sob demanda: 0 kbps gastos até o usuário clicar em "Assistir transmissão"
             await room.connect(livekitUrl, token, {
-                autoSubscribe: true,
+                autoSubscribe: false,
             });
             this.emit();
         } catch (err) {
@@ -172,19 +208,162 @@ export class CustomStreamManager {
 
         room.on(RoomEvent.ConnectionStateChanged, refresh);
         room.on(RoomEvent.ParticipantConnected, refresh);
-        room.on(RoomEvent.ParticipantDisconnected, refresh);
-        room.on(RoomEvent.TrackSubscribed, (_track: RemoteTrack, _pub: RemoteTrackPublication, _p: RemoteParticipant) => {
+        room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
+            // Remove quem saiu da lista de espectadores
+            let changed = false;
+            for (const [targetId, viewers] of this.watchersMap.entries()) {
+                if (viewers.delete(p.identity)) {
+                    changed = true;
+                    if (viewers.size === 0) this.watchersMap.delete(targetId);
+                }
+            }
+            this.watchersMap.delete(p.identity);
+            this.desiredSubscriptions.delete(p.identity);
+            if (changed) refresh();
+            else refresh();
+        });
+
+        room.on(RoomEvent.TrackPublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            // Se o usuário já estava assistindo esse amigo e ele trocou de tela/republicou, assina automaticamente
+            if (
+                this.desiredSubscriptions.has(p.identity) &&
+                (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio)
+            ) {
+                pub.setSubscribed(true);
+                if (pub.source === Track.Source.ScreenShare) {
+                    const q = this.qualityByStreamer.get(p.identity) || "high";
+                    pub.setVideoQuality(q === "low" ? VideoQuality.LOW : VideoQuality.HIGH);
+                }
+            }
             refresh();
         });
+
+        room.on(RoomEvent.TrackUnpublished, (_pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            // Se não sobrou nenhuma track de screen share, limpa espectadores desse streamer
+            let hasAny = false;
+            for (const pub of p.trackPublications.values()) {
+                if (pub.source === Track.Source.ScreenShare) hasAny = true;
+            }
+            if (!hasAny) {
+                this.watchersMap.delete(p.identity);
+            }
+            refresh();
+        });
+
+        room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            if (pub.source === Track.Source.ScreenShare && track.kind === Track.Kind.Video) {
+                const q = this.qualityByStreamer.get(p.identity) || "high";
+                pub.setVideoQuality(q === "low" ? VideoQuality.LOW : VideoQuality.HIGH);
+            }
+            refresh();
+        });
+
         room.on(RoomEvent.TrackUnsubscribed, refresh);
-        room.on(RoomEvent.TrackPublished, refresh);
-        room.on(RoomEvent.TrackUnpublished, refresh);
         room.on(RoomEvent.LocalTrackPublished, refresh);
         room.on(RoomEvent.LocalTrackUnpublished, refresh);
+
+        room.on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant, _kind?: any, topic?: string) => {
+            if (topic && topic !== DATA_TOPIC_WATCH) return;
+            if (!participant) return;
+
+            try {
+                const msg = JSON.parse(textDecoder.decode(payload));
+                if (msg?.type === "watch" && typeof msg.targetId === "string") {
+                    let set = this.watchersMap.get(msg.targetId);
+                    if (msg.watching) {
+                        if (!set) {
+                            set = new Map();
+                            this.watchersMap.set(msg.targetId, set);
+                        }
+                        set.set(participant.identity, participant.name || participant.identity);
+                    } else if (set) {
+                        set.delete(participant.identity);
+                        if (set.size === 0) this.watchersMap.delete(msg.targetId);
+                    }
+                    this.emit();
+                }
+            } catch {
+                // Ignora payload inválido
+            }
+        });
+
         room.on(RoomEvent.Disconnected, () => {
+            this.watchersMap.clear();
+            this.desiredSubscriptions.clear();
             this.cleanupLocalStream();
             this.emit();
         });
+    }
+
+    /**
+     * Assina ou cancela a assinatura de vídeo + áudio de um amigo sob demanda (0 kbps quando false).
+     * Também notifica quem está transmitindo para atualizar o contador de espectadores.
+     */
+    public setParticipantSubscribed(participantId: string, subscribed: boolean) {
+        if (subscribed) {
+            this.desiredSubscriptions.add(participantId);
+        } else {
+            this.desiredSubscriptions.delete(participantId);
+        }
+
+        if (!this.room || this.room.state !== ConnectionState.Connected) {
+            this.emit();
+            return;
+        }
+
+        for (const p of this.room.remoteParticipants.values()) {
+            if (p.identity !== participantId) continue;
+            for (const pub of p.trackPublications.values()) {
+                if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) {
+                    pub.setSubscribed(subscribed);
+                    if (subscribed && pub.source === Track.Source.ScreenShare) {
+                        const q = this.qualityByStreamer.get(participantId) || "high";
+                        pub.setVideoQuality(q === "low" ? VideoQuality.LOW : VideoQuality.HIGH);
+                    }
+                }
+            }
+        }
+
+        // Notifica o streamer via DataChannel (reliable) para o contador de espectadores
+        try {
+            const bytes = textEncoder.encode(
+                JSON.stringify({
+                    type: "watch",
+                    targetId: participantId,
+                    watching: subscribed,
+                })
+            );
+            void this.room.localParticipant.publishData(bytes, {
+                reliable: true,
+                topic: DATA_TOPIC_WATCH,
+            });
+        } catch {
+            // Ignora falha não-crítica de sinalização de contador
+        }
+
+        this.emit();
+    }
+
+    /**
+     * Alterna qualidade recebida (HD / SD) quando o streamer ativou Simulcast.
+     */
+    public setParticipantVideoQuality(participantId: string, quality: ViewerQualityMode) {
+        this.qualityByStreamer.set(participantId, quality);
+        if (!this.room) return;
+
+        for (const p of this.room.remoteParticipants.values()) {
+            if (p.identity !== participantId) continue;
+            for (const pub of p.trackPublications.values()) {
+                if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video) {
+                    pub.setVideoQuality(quality === "low" ? VideoQuality.LOW : VideoQuality.HIGH);
+                }
+            }
+        }
+        this.emit();
+    }
+
+    public getParticipantVideoQuality(participantId: string): ViewerQualityMode {
+        return this.qualityByStreamer.get(participantId) || "high";
     }
 
     public async startScreenShare(options: StreamPublishOptions): Promise<void> {
@@ -200,10 +379,8 @@ export class CustomStreamManager {
 
         try {
             if (options.desktopSourceId) {
-                // Captura via Electron desktopCapturer (Discord Desktop)
                 mediaStream = await this.captureViaElectron(options.desktopSourceId, width, height, options.fps, options.includeAudio);
             } else {
-                // Captura padrão do navegador / Vesktop
                 mediaStream = await navigator.mediaDevices.getDisplayMedia({
                     video: {
                         width: { ideal: width },
@@ -235,12 +412,10 @@ export class CustomStreamManager {
             throw new Error("Nenhuma trilha de vídeo foi retornada na captura.");
         }
 
-        // Otimiza encoder para movimento (jogos) ou nitidez (texto/código)
         if ("contentHint" in videoTrack) {
             videoTrack.contentHint = options.contentHint;
         }
 
-        // Reforça framerate alvo direto na track capturada (evita cap em 15-30fps no desktopCapturer)
         try {
             await videoTrack.applyConstraints({
                 frameRate: { ideal: options.fps, max: options.fps },
@@ -249,7 +424,6 @@ export class CustomStreamManager {
             // Alguns drivers ignoram applyConstraints em desktopCapturer
         }
 
-        // Se o usuário clicar em "Parar compartilhamento" na barra do sistema
         videoTrack.onended = () => {
             void this.stopScreenShare();
         };
@@ -264,40 +438,46 @@ export class CustomStreamManager {
                 priority: "high" as const,
             };
 
-            // CRÍTICO no livekit-client: para source === ScreenShare, ele IGNORA videoEncoding
-            // e lê APENAS screenShareEncoding! Sem isso, cai no preset padrão (5-15 fps / ~1-2 Mbps).
-            // backupCodec: false impede o LiveKit de enviar fallback em VP8 quando você escolhe H.264/VP9/AV1.
+            const useSimulcast = Boolean(options.simulcast && options.resolution !== "720p");
+
+            // CRÍTICO no livekit-client: para source === ScreenShare, lê screenShareEncoding (ignora videoEncoding).
+            // backupCodec: false impede fallback silencioso em VP8.
             const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
                 name: "custom-screen-video",
                 source: Track.Source.ScreenShare,
-                simulcast: false,
+                simulcast: useSimulcast,
                 backupCodec: false,
                 videoCodec: options.codec,
                 scalabilityMode: "L1T1",
                 videoEncoding: encoding,
                 screenShareEncoding: encoding,
+                screenShareSimulcastLayers: useSimulcast
+                    ? [new VideoPreset(1280, 720, 2_000_000, 30, "medium")]
+                    : undefined,
                 degradationPreference: degradationPref,
             });
             this.localPublications.push(videoPub);
 
-            // Reforça parâmetros direto no RTCRtpSender (L1T1, bitrate alto, framerate alvo)
-            const sender = (videoPub.track as any)?.sender as RTCRtpSender | undefined;
-            if (sender && typeof sender.getParameters === "function") {
-                try {
-                    const params = sender.getParameters();
-                    if (!params.encodings || params.encodings.length === 0) {
-                        params.encodings = [{}];
+            // Em modo single-layer (sem simulcast), reforça parâmetros direto no RTCRtpSender
+            if (!useSimulcast) {
+                const sender = (videoPub.track as any)?.sender as RTCRtpSender | undefined;
+                if (sender && typeof sender.getParameters === "function") {
+                    try {
+                        const params = sender.getParameters();
+                        if (!params.encodings || params.encodings.length === 0) {
+                            params.encodings = [{}];
+                        }
+                        params.encodings[0].maxBitrate = maxBitrateBps;
+                        params.encodings[0].maxFramerate = options.fps;
+                        params.encodings[0].scaleResolutionDownBy = 1;
+                        params.encodings[0].priority = "high";
+                        (params.encodings[0] as any).networkPriority = "high";
+                        (params.encodings[0] as any).scalabilityMode = "L1T1";
+                        params.degradationPreference = degradationPref;
+                        await sender.setParameters(params);
+                    } catch {
+                        // Alguns navegadores restringem parte dos campos; o publishTrack já aplicou o principal
                     }
-                    params.encodings[0].maxBitrate = maxBitrateBps;
-                    params.encodings[0].maxFramerate = options.fps;
-                    params.encodings[0].scaleResolutionDownBy = 1;
-                    params.encodings[0].priority = "high";
-                    (params.encodings[0] as any).networkPriority = "high";
-                    (params.encodings[0] as any).scalabilityMode = "L1T1";
-                    params.degradationPreference = degradationPref;
-                    await sender.setParameters(params);
-                } catch {
-                    // Alguns navegadores restringem parte dos campos; o publishTrack já aplicou o principal
                 }
             }
 
@@ -340,7 +520,6 @@ export class CustomStreamManager {
             },
         };
 
-        // Tenta com áudio do sistema se solicitado; se o SO não suportar (ex: Linux sem loopback), faz fallback só para vídeo
         if (includeAudio) {
             try {
                 return await navigator.mediaDevices.getUserMedia({
@@ -373,6 +552,8 @@ export class CustomStreamManager {
                     // Ignora se já foi despublicada
                 }
             }
+            const selfId = this.room.localParticipant?.identity;
+            if (selfId) this.watchersMap.delete(selfId);
         }
         this.localPublications = [];
         this.cleanupLocalStream();
@@ -391,6 +572,9 @@ export class CustomStreamManager {
 
     public async disconnect(clearError = true): Promise<void> {
         await this.stopScreenShare();
+        this.watchersMap.clear();
+        this.desiredSubscriptions.clear();
+        this.qualityByStreamer.clear();
         if (this.room) {
             try {
                 await this.room.disconnect();
@@ -404,10 +588,6 @@ export class CustomStreamManager {
         this.emit();
     }
 
-    /**
-     * Lê estatísticas WebRTC em tempo real (resolução, FPS, bitrate, codec)
-     * de uma track remota ou da transmissão local.
-     */
     public async getVideoStats(
         remoteTrack: RemoteTrack | null,
         prevBytesRef: { bytes: number; timestamp: number }
@@ -417,8 +597,11 @@ export class CustomStreamManager {
 
             if (remoteTrack) {
                 report = await remoteTrack.getRTCStatsReport();
-            } else if (this.localPublications[0]?.track) {
-                report = await this.localPublications[0].track.getRTCStatsReport();
+            } else {
+                const videoPub = this.localPublications.find(p => p.track?.kind === Track.Kind.Video);
+                if (videoPub?.track) {
+                    report = await videoPub.track.getRTCStatsReport();
+                }
             }
 
             if (!report) return null;
@@ -430,6 +613,7 @@ export class CustomStreamManager {
             let timestamp = 0;
             let codecId = "";
             let encoder = "";
+            let decoder = "";
             let limitReason = "";
             let transport = "";
             const codecs = new Map<string, string>();
@@ -456,7 +640,9 @@ export class CustomStreamManager {
                     bytes = remoteTrack ? stat.bytesReceived || 0 : stat.bytesSent || 0;
                     timestamp = stat.timestamp || Date.now();
                     codecId = stat.codecId || "";
-                    if (!remoteTrack) {
+                    if (remoteTrack) {
+                        decoder = stat.decoderImplementation || "";
+                    } else {
                         encoder = stat.encoderImplementation || "";
                         limitReason = stat.qualityLimitationReason || "";
                     }
@@ -487,6 +673,7 @@ export class CustomStreamManager {
                 bitrateKbps,
                 codec: codecs.get(codecId) || "—",
                 encoder: encoder || undefined,
+                decoder: decoder || undefined,
                 limitReason: limitReason || undefined,
                 transport: transport || undefined,
             };

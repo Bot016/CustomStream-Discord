@@ -20,11 +20,13 @@ import { ConnectionState, VideoCodec } from "livekit-client";
 
 import { GoLiveModal } from "./GoLiveModal";
 import {
+    getActiveWatchingUserId,
     installNativeVideoBridge,
     NativeTilePortalHost,
     notifyNativeBridgeChanged,
     resetAllWatching,
     setUserWatching,
+    subscribeViewerPrefs,
     syncRemoteAudioElements,
     uninstallNativeVideoBridge,
 } from "./NativeVideoBridge";
@@ -132,6 +134,7 @@ function useUiState(): UiState {
 }
 
 let connectingChannelId: string | null = null;
+let connectingPromise: Promise<void> | null = null;
 
 async function connectToVoiceRoom(channelId: string): Promise<void> {
     const snap = manager.getSnapshot();
@@ -140,67 +143,74 @@ async function connectToVoiceRoom(channelId: string): Promise<void> {
     if (snap.connectionState === ConnectionState.Connected && snap.roomName === targetRoom) {
         return;
     }
-    if (connectingChannelId === channelId) {
-        return;
+    if (connectingChannelId === channelId && connectingPromise) {
+        return connectingPromise;
     }
 
-    const serverUrl = settings.store.serverUrl.trim();
+    const rawUrl = settings.store.serverUrl.trim();
     const secret = settings.store.roomSecret.trim();
-    if (!serverUrl || !secret) {
+    if (!rawUrl || !secret) {
         return;
     }
+    const serverUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
 
     connectingChannelId = channelId;
-    try {
-        const currentUser = UserStore.getCurrentUser();
-        const identity = currentUser?.id ?? `user-${Math.random().toString(36).slice(2, 8)}`;
-        const displayName = currentUser?.globalName || currentUser?.username || "Amigo";
+    const run = (async () => {
+        try {
+            const currentUser = UserStore.getCurrentUser();
+            const identity = currentUser?.id ?? `user-${Math.random().toString(36).slice(2, 8)}`;
+            const displayName = currentUser?.globalName || currentUser?.username || "Amigo";
 
-        const payload = {
-            serverUrl,
-            localServerIp: settings.store.localServerIp.trim(),
-            secret,
-            roomName: targetRoom,
-            identity,
-            displayName,
-        };
+            const payload = {
+                serverUrl,
+                localServerIp: settings.store.localServerIp.trim(),
+                secret,
+                roomName: targetRoom,
+                identity,
+                displayName,
+            };
 
-        let tokenData: { ok: boolean; token?: string; livekitUrl?: string; error?: string };
+            let tokenData: { ok: boolean; token?: string; livekitUrl?: string; error?: string };
 
-        if (Native?.requestStreamToken) {
-            tokenData = await Native.requestStreamToken(payload);
-        } else {
-            const baseUrl = serverUrl.replace(/\/+$/, "");
-            const res = await fetch(`${baseUrl}/api/token`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    secret: payload.secret,
-                    roomName: payload.roomName,
-                    identity: payload.identity,
-                    displayName: payload.displayName,
-                }),
-            });
-            const json = await res.json().catch(() => ({}));
-            tokenData = res.ok
-                ? { ok: true, token: json.token, livekitUrl: json.livekitUrl }
-                : { ok: false, error: json?.error || `HTTP ${res.status}` };
+            if (Native?.requestStreamToken) {
+                tokenData = await Native.requestStreamToken(payload);
+            } else {
+                const baseUrl = serverUrl.replace(/\/+$/, "");
+                const res = await fetch(`${baseUrl}/api/token`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        secret: payload.secret,
+                        roomName: payload.roomName,
+                        identity: payload.identity,
+                        displayName: payload.displayName,
+                    }),
+                });
+                const json = await res.json().catch(() => ({}));
+                tokenData = res.ok
+                    ? { ok: true, token: json.token, livekitUrl: json.livekitUrl }
+                    : { ok: false, error: json?.error || `HTTP ${res.status}` };
+            }
+
+            if (!tokenData.ok || !tokenData.token || !tokenData.livekitUrl) {
+                throw new Error(tokenData.error || "Falha ao obter token do servidor de stream.");
+            }
+
+            if (SelectedChannelStore.getVoiceChannelId() !== channelId) {
+                return;
+            }
+
+            await manager.connect(tokenData.livekitUrl, tokenData.token, targetRoom);
+        } finally {
+            if (connectingChannelId === channelId) {
+                connectingChannelId = null;
+                connectingPromise = null;
+            }
         }
+    })();
 
-        if (!tokenData.ok || !tokenData.token || !tokenData.livekitUrl) {
-            throw new Error(tokenData.error || "Falha ao obter token do servidor de stream.");
-        }
-
-        if (SelectedChannelStore.getVoiceChannelId() !== channelId) {
-            return;
-        }
-
-        await manager.connect(tokenData.livekitUrl, tokenData.token, targetRoom);
-    } finally {
-        if (connectingChannelId === channelId) {
-            connectingChannelId = null;
-        }
-    }
+    connectingPromise = run;
+    return run;
 }
 
 async function requestDesktopSources() {
@@ -266,7 +276,7 @@ function handleDocumentClickCapture(e: MouseEvent) {
     const btn = target?.closest("button, [role='button']") as HTMLElement | null;
     if (!btn) return;
 
-    if (btn.closest(".cs-modal, .cs-panel-bar, .cs-native-video-wrap")) return;
+    if (btn.closest(".cs-modal, .cs-panel-bar, .cs-tile-card")) return;
 
     const labels = [
         btn.getAttribute("aria-label") || "",
@@ -353,16 +363,22 @@ function ModalRootContainer() {
 
 function PanelBarRoot() {
     const ui = useUiState();
+    const [, forceViewerUpdate] = React.useReducer(x => x + 1, 0);
+
+    React.useEffect(() => subscribeViewerPrefs(forceViewerUpdate), []);
 
     return (
         <VoicePanelBar
             manager={manager}
             voiceChannelId={ui.voiceChannelId}
-            watchingUserId={null}
+            watchingUserId={getActiveWatchingUserId()}
             onOpenGoLiveModal={openGoLiveModal}
             onWatchUser={uid => {
                 setUserWatching(uid, true);
                 focusVoiceChannel();
+            }}
+            onStopWatchingUser={uid => {
+                setUserWatching(uid, false);
             }}
             onStopSharing={() => {
                 void manager.stopScreenShare().then(() => notifyNativeBridgeChanged());
@@ -485,7 +501,7 @@ export default definePlugin({
 
             const sig = [
                 snap.isSharing ? "self" : "",
-                ...snap.remoteStreams.filter(r => r.videoTrack).map(r => r.participantId).sort(),
+                ...snap.remoteStreams.filter(r => r.hasVideo).map(r => r.participantId).sort(),
             ].join(",");
 
             if (sig !== lastLiveSignature) {
@@ -518,6 +534,7 @@ export default definePlugin({
 
         uninstallNativeVideoBridge();
         void manager.disconnect();
+        void Native?.closeLocalBridge?.();
         unmountModalRoot();
     },
 });
