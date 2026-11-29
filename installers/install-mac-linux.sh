@@ -7,7 +7,8 @@ set -euo pipefail
 #   ZIP_URL="https://..." ./install-mac-linux.sh
 #   ./install-mac-linux.sh --uninstall
 
-ZIP_URL="${ZIP_URL:-https://raw.githubusercontent.com/Bot016/CustomStream-Discord/main/custom-vencord-dist.zip}"
+REPO="Bot016/CustomStream-Discord"
+ZIP_URL="${ZIP_URL:-}"
 ACTION="--install"
 if [[ "${1:-}" == "--uninstall" ]]; then
     ACTION="--uninstall"
@@ -42,9 +43,19 @@ if [[ "${ACTION}" == "--uninstall" ]]; then
     exit 0
 fi
 
-echo "==> Baixando build CustomStream (${ZIP_URL})..."
+if [[ -z "${ZIP_URL}" ]]; then
+    REF="$(curl -fsSL -H 'User-Agent: CustomStream-Installer' "https://api.github.com/repos/${REPO}/commits/main" 2>/dev/null | sed -n 's/.*"sha": "\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1 || true)"
+    if [[ -n "${REF}" ]]; then
+        echo "==> Última versão no GitHub: ${REF:0:7}"
+    else
+        REF="main"
+    fi
+    ZIP_URL="https://raw.githubusercontent.com/${REPO}/${REF}/custom-vencord-dist.zip"
+fi
+
+echo "==> Baixando build CustomStream..."
 ZIP_PATH="${INSTALL_DIR}/dist.zip"
-curl -fsSL "${ZIP_URL}" -o "${ZIP_PATH}"
+curl -fsSL -H "Cache-Control: no-cache" "${ZIP_URL}" -o "${ZIP_PATH}"
 
 rm -rf "${INSTALL_DIR}/dist"
 echo "==> Extraindo para ${INSTALL_DIR}..."
