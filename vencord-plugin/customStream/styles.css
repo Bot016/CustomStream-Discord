@@ -158,11 +158,12 @@
     background: #f23f43;
 }
 
-/* ===== Vídeo renderizado DENTRO do VideoComponent nativo do Discord ===== */
-.cs-native-video-wrap {
-    position: relative;
-    width: 100%;
-    height: 100%;
+/* ===== Card de Transmissão DENTRO do tile nativo do Discord ===== */
+.cs-tile-card {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    border-radius: inherit;
     background: #000000;
     overflow: hidden;
     display: flex;
@@ -170,7 +171,7 @@
     justify-content: center;
 }
 
-.cs-native-video {
+.cs-tile-video {
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -178,22 +179,116 @@
     transform: none !important;
 }
 
-.cs-native-badge-top {
+.cs-tile-video-blurred {
+    object-fit: cover;
+    filter: blur(10px) brightness(0.45);
+    transform: scale(1.06) !important;
+}
+
+.cs-tile-top-right {
     position: absolute;
     top: 10px;
     right: 10px;
-    z-index: 3;
+    z-index: 5;
     pointer-events: none;
+}
+
+.cs-watch-prompt {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 16px;
+    background: rgba(17, 18, 20, 0.35);
+    cursor: pointer;
+    text-align: center;
+}
+
+.cs-watch-avatar {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.cs-watch-caption {
+    font-size: 13px;
+    font-weight: 600;
+    color: #f2f3f5;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.cs-watch-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.cs-watch-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 9px 18px;
+    background: rgba(255, 255, 255, 0.94);
+    color: #111214;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.cs-watch-btn:hover {
+    background: #ffffff;
+    transform: scale(1.03);
+}
+
+.cs-stop-pill-btn {
+    border: none;
+    border-radius: 999px;
+    padding: 9px 14px;
+    background: #da373c;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.cs-stop-pill-btn:hover {
+    background: #f23f43;
+}
+
+.cs-tile-name-pill {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    z-index: 4;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
+}
+
+.cs-tile-watching:hover .cs-tile-name-pill {
+    opacity: 0;
 }
 
 .cs-native-stats {
     position: absolute;
     top: 10px;
     left: 10px;
-    z-index: 3;
+    z-index: 5;
     padding: 3px 7px;
     border-radius: 6px;
-    background: rgba(0, 0, 0, 0.65);
+    background: rgba(0, 0, 0, 0.68);
     color: #e3e5e8;
     font-size: 11px;
     font-family: var(--font-code, monospace);
@@ -205,17 +300,17 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 4;
+    z-index: 6;
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 8px 12px;
-    background: linear-gradient(transparent, rgba(0, 0, 0, 0.8));
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
     opacity: 0;
     transition: opacity 0.16s ease;
 }
 
-.cs-native-video-wrap:hover .cs-native-controls {
+.cs-tile-card:hover .cs-native-controls {
     opacity: 1;
 }
 

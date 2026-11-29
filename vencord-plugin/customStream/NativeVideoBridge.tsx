@@ -1,68 +1,89 @@
 /*
  * CustomStream - NativeVideoBridge
  *
- * Injeta as transmissões do LiveKit diretamente nos componentes NATIVOS do Discord:
- * - Decora ChannelRTCStore (getMode -> "video", getParticipants/getVideoParticipants -> streamId customizado)
- *   com cache estável para não causar re-renders desnecessários.
- * - Envolve MediaEngineStore.getVideoComponent() para renderizar o vídeo do LiveKit quando
- *   streamId começa com "customstream:", deixando todo o layout (DM, servidor, grade, foco,
- *   tela cheia, popout e PiP) 100% nativo do próprio Discord!
+ * Combina o melhor dos dois mundos (zero crash, 100% visual nativo do Discord):
+ * 1. Faz ChannelRTCStore.getMode(channelId) retornar "video" enquanto houver stream ativa,
+ *    fazendo o próprio Discord expandir a DM / servidor para a grade real de vídeo
+ *    (com Foco, Tela Cheia, Popout e PiP 100% nativos do Discord!).
+ * 2. Monta o card de transmissão diretamente DENTRO do tile nativo ([class*="tile_"])
+ *    daquele usuário na grade:
+ *    - Antes de assistir: card estilo Discord com botão "Assistir transmissão" + selo AO VIVO (áudio mudo).
+ *    - Ao clicar em "Assistir transmissão": vídeo ao vivo + áudio + volume + Stats dentro do próprio card
+ *      (clicar no vídeo alterna o Modo Foco nativo do Discord!).
  */
 
 import { Logger } from "@utils/Logger";
-import { ChannelRTCStore, MediaEngineStore, React, SelectedChannelStore, UserStore } from "@webpack/common";
+import { ChannelRTCStore, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
 
 import type { CustomStreamManager, RemoteScreenStream, StreamStateSnapshot, StreamStats } from "./streamManager";
 
 const bridgeLogger = new Logger("CustomStreamBridge");
-export const CUSTOM_STREAM_PREFIX = "customstream:";
+const SNOWFLAKE_RE = /^\d{17,20}$/;
 
 let activeManager: CustomStreamManager | null = null;
 let bridgeInstalled = false;
-let customVersion = 1;
+let origGetMode: ((channelId: string) => string) | null = null;
 
-// Estado global de áudio por streamer remoto (evita duplicar som se o Discord montar 2 <Video>)
-interface AudioState {
+// ===== Controle de quem o usuário está assistindo + áudio (só toca áudio de quem você clicou "Assistir") =====
+interface ViewerPref {
+    watching: boolean;
     volume: number;
     muted: boolean;
     showStats: boolean;
 }
 
-const audioPrefs = new Map<string, AudioState>();
+const viewerPrefs = new Map<string, ViewerPref>();
 const audioElements = new Map<string, { el: HTMLAudioElement; trackId: string }>();
-const audioListeners = new Set<() => void>();
+const viewerListeners = new Set<() => void>();
 
-function getAudioPref(userId: string): AudioState {
-    let pref = audioPrefs.get(userId);
+function emitViewerChange() {
+    for (const fn of viewerListeners) fn();
+}
+
+export function getViewerPref(userId: string): ViewerPref {
+    let pref = viewerPrefs.get(userId);
     if (!pref) {
-        pref = { volume: 0.85, muted: false, showStats: true };
-        audioPrefs.set(userId, pref);
+        pref = { watching: false, volume: 0.85, muted: false, showStats: true };
+        viewerPrefs.set(userId, pref);
     }
     return pref;
 }
 
-function updateAudioPref(userId: string, patch: Partial<AudioState>) {
-    const current = getAudioPref(userId);
-    const next = { ...current, ...patch };
-    audioPrefs.set(userId, next);
-
-    const entry = audioElements.get(userId);
-    if (entry) {
-        entry.el.volume = next.muted ? 0 : next.volume;
+export function setUserWatching(userId: string, watching: boolean) {
+    const cur = getViewerPref(userId);
+    viewerPrefs.set(userId, { ...cur, watching });
+    if (activeManager) {
+        syncRemoteAudioElements(activeManager.getSnapshot().remoteStreams);
     }
-    for (const fn of audioListeners) fn();
+    emitViewerChange();
+}
+
+function updateViewerPref(userId: string, patch: Partial<ViewerPref>) {
+    const cur = getViewerPref(userId);
+    const next = { ...cur, ...patch };
+    viewerPrefs.set(userId, next);
+    if (activeManager) {
+        syncRemoteAudioElements(activeManager.getSnapshot().remoteStreams);
+    }
+    emitViewerChange();
+}
+
+export function resetAllWatching() {
+    viewerPrefs.clear();
+    cleanupAllRemoteAudio();
+    emitViewerChange();
 }
 
 export function syncRemoteAudioElements(remoteStreams: RemoteScreenStream[]) {
-    const activeIds = new Set<string>();
+    const shouldPlayIds = new Set<string>();
 
     for (const remote of remoteStreams) {
-        if (!remote.audioTrack) continue;
-        activeIds.add(remote.participantId);
+        const pref = getViewerPref(remote.participantId);
+        if (!remote.audioTrack || !pref.watching) continue;
 
+        shouldPlayIds.add(remote.participantId);
         const trackId = remote.audioTrack.sid || remote.participantId;
         const existing = audioElements.get(remote.participantId);
-        const pref = getAudioPref(remote.participantId);
 
         if (existing && existing.trackId === trackId) {
             existing.el.volume = pref.muted ? 0 : pref.volume;
@@ -74,7 +95,7 @@ export function syncRemoteAudioElements(remoteStreams: RemoteScreenStream[]) {
                 existing.el.pause();
                 existing.el.srcObject = null;
             } catch {
-                // Ignora erro ao limpar áudio anterior
+                // Ignora
             }
             audioElements.delete(remote.participantId);
         }
@@ -88,7 +109,7 @@ export function syncRemoteAudioElements(remoteStreams: RemoteScreenStream[]) {
     }
 
     for (const [uid, entry] of Array.from(audioElements.entries())) {
-        if (!activeIds.has(uid)) {
+        if (!shouldPlayIds.has(uid)) {
             try {
                 entry.el.pause();
                 entry.el.srcObject = null;
@@ -112,318 +133,21 @@ export function cleanupAllRemoteAudio() {
     audioElements.clear();
 }
 
-function getLiveUserIdsForChannel(channelId: string): Set<string> {
-    const ids = new Set<string>();
-    if (!activeManager) return ids;
-
+function hasLiveStreamInChannel(channelId: string): boolean {
+    if (!activeManager) return false;
     const currentVc = SelectedChannelStore.getVoiceChannelId();
-    if (!currentVc || currentVc !== channelId) return ids;
+    if (!currentVc || currentVc !== channelId) return false;
 
     const snap = activeManager.getSnapshot();
-    if (snap.isSharing && snap.localVideoTrack) {
-        const selfId = UserStore.getCurrentUser()?.id;
-        if (selfId) ids.add(selfId);
-    }
-
-    for (const remote of snap.remoteStreams) {
-        if (remote.videoTrack) {
-            ids.add(remote.participantId);
-        }
-    }
-
-    return ids;
-}
-
-// Cache por referência original + versão para manter estabilidade referencial no React/useStateFromStores
-let cacheVersion = -1;
-let participantObjCache = new WeakMap<object, any>();
-let listCache = new WeakMap<object, any[]>();
-let videoListCache = new WeakMap<object, any[]>();
-
-function resetCachesIfNeeded() {
-    if (cacheVersion !== customVersion) {
-        cacheVersion = customVersion;
-        participantObjCache = new WeakMap();
-        listCache = new WeakMap();
-        videoListCache = new WeakMap();
-    }
-}
-
-function cloneWithProto<T extends object>(obj: T, overrides: Record<string, any>): T {
-    const proto = Object.getPrototypeOf(obj);
-    return Object.assign(Object.create(proto), obj, overrides);
-}
-
-let loggedParticipantShape = false;
-
-function decorateParticipant(p: any, liveIds: Set<string>): any {
-    if (!p || typeof p !== "object" || liveIds.size === 0) return p;
-    if (p.stream) return p; // Não altera StreamParticipant real do Discord
-
-    const uid = p.user?.id ?? p.id;
-    if (typeof uid !== "string" || !liveIds.has(uid)) return p;
-
-    resetCachesIfNeeded();
-    const cached = participantObjCache.get(p);
-    if (cached) return cached;
-
-    if (!loggedParticipantShape) {
-        loggedParticipantShape = true;
-        bridgeLogger.info("Decorating UserParticipant keys:", Object.keys(p).join(", "));
-    }
-
-    let nextVoiceState = p.voiceState;
-    if (nextVoiceState && typeof nextVoiceState === "object") {
-        nextVoiceState =
-            typeof nextVoiceState.set === "function"
-                ? nextVoiceState.set("selfVideo", true)
-                : cloneWithProto(nextVoiceState, { selfVideo: true });
-    }
-
-    const decorated = cloneWithProto(p, {
-        streamId: `${CUSTOM_STREAM_PREFIX}${uid}`,
-        userVideo: true,
-        localVideoDisabled: false,
-        voiceState: nextVoiceState,
-    });
-    participantObjCache.set(p, decorated);
-    return decorated;
-}
-
-function decorateParticipantList(list: any[], liveIds: Set<string>): any[] {
-    if (!Array.isArray(list) || liveIds.size === 0) return list;
-
-    resetCachesIfNeeded();
-    const cached = listCache.get(list);
-    if (cached) return cached;
-
-    let changed = false;
-    const mapped = list.map(item => {
-        const next = decorateParticipant(item, liveIds);
-        if (next !== item) changed = true;
-        return next;
-    });
-
-    const result = changed ? mapped : list;
-    listCache.set(list, result);
-    return result;
-}
-
-function CustomVideoTile({ userId, className, style }: { userId: string; className?: string; style?: React.CSSProperties }) {
-    const [state, setState] = React.useState<StreamStateSnapshot | null>(() => activeManager?.getSnapshot() ?? null);
-    const [, forceAudioUpdate] = React.useReducer(x => x + 1, 0);
-    const [stats, setStats] = React.useState<StreamStats | null>(null);
-
-    const videoRef = React.useRef<HTMLVideoElement | null>(null);
-    const prevBytesRef = React.useRef({ bytes: 0, timestamp: 0 });
-
-    React.useEffect(() => {
-        bridgeLogger.info("CustomVideoTile mounted for userId:", userId);
-        if (!activeManager) return;
-        return activeManager.subscribe(setState);
-    }, [userId]);
-
-    React.useEffect(() => {
-        audioListeners.add(forceAudioUpdate);
-        return () => {
-            audioListeners.delete(forceAudioUpdate);
-        };
-    }, []);
-
-    const selfId = UserStore.getCurrentUser()?.id;
-    const isSelf = selfId === userId;
-    const remote = state?.remoteStreams.find(s => s.participantId === userId) ?? null;
-    const localTrack = isSelf ? state?.localVideoTrack ?? null : null;
-    const pref = getAudioPref(userId);
-
-    // Anexa vídeo ao elemento <video> dentro do tile nativo do Discord
-    React.useEffect(() => {
-        const el = videoRef.current;
-        if (!el) return;
-
-        if (remote?.videoTrack) {
-            remote.videoTrack.attach(el);
-            return () => {
-                remote.videoTrack?.detach(el);
-            };
-        }
-
-        if (localTrack) {
-            el.srcObject = new MediaStream([localTrack]);
-            return () => {
-                el.srcObject = null;
-            };
-        }
-
-        el.srcObject = null;
-    }, [remote?.videoTrack, localTrack]);
-
-    // Stats em tempo real
-    React.useEffect(() => {
-        if (!activeManager || !pref.showStats || (!remote?.videoTrack && !localTrack)) {
-            setStats(null);
-            return;
-        }
-
-        prevBytesRef.current = { bytes: 0, timestamp: 0 };
-        const mgr = activeManager;
-        const timer = window.setInterval(async () => {
-            const s = await mgr.getVideoStats(remote?.videoTrack ?? null, prevBytesRef.current);
-            setStats(s);
-        }, 1000);
-
-        return () => window.clearInterval(timer);
-    }, [pref.showStats, remote?.videoTrack, localTrack]);
-
-    return (
-        <div className={`cs-native-video-wrap ${className || ""}`} style={style}>
-            <video ref={videoRef} className="cs-native-video" autoPlay playsInline muted />
-
-            <div className="cs-native-badge-top">
-                <span className="cs-live-pill">AO VIVO</span>
-            </div>
-
-            {pref.showStats && stats && (
-                <div className="cs-native-stats">
-                    {stats.width}x{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps ·{" "}
-                    {stats.codec}
-                    {stats.encoder ? ` (${stats.encoder})` : ""}
-                    {stats.limitReason && stats.limitReason !== "none" ? ` · limit:${stats.limitReason}` : ""}
-                    {stats.transport ? ` · ${stats.transport}` : ""}
-                </div>
-            )}
-
-            <div
-                className="cs-native-controls"
-                onClick={e => e.stopPropagation()}
-                onMouseDown={e => e.stopPropagation()}
-            >
-                {!isSelf && remote?.audioTrack && (
-                    <>
-                        <button
-                            type="button"
-                            className="cs-btn cs-btn-dark"
-                            onClick={() => updateAudioPref(userId, { muted: !pref.muted })}
-                            title="Mutar áudio da tela"
-                        >
-                            {pref.muted ? "🔇" : "🔊"}
-                        </button>
-                        <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.05}
-                            value={pref.muted ? 0 : pref.volume}
-                            onChange={e => updateAudioPref(userId, { muted: false, volume: Number(e.target.value) })}
-                            className="cs-volume"
-                            title="Volume do áudio da tela"
-                        />
-                    </>
-                )}
-
-                <div style={{ flex: 1 }} />
-
-                <button
-                    type="button"
-                    className="cs-btn cs-btn-dark"
-                    onClick={() => updateAudioPref(userId, { showStats: !pref.showStats })}
-                    title="Mostrar/ocultar estatísticas"
-                >
-                    Stats
-                </button>
-            </div>
-        </div>
-    );
-}
-
-let currentOriginalVideoComponent: React.ComponentType<any> | null = null;
-let cachedWrappedVideoComponent: React.ComponentType<any> | null = null;
-
-// Criado de forma lazy (só após o React do Webpack estar inicializado)
-function getWrappedVideoComponent(): React.ComponentType<any> {
-    if (!cachedWrappedVideoComponent) {
-        cachedWrappedVideoComponent = React.forwardRef(function WrappedDiscordVideoComponent(props: any, ref: any) {
-            const streamId = props?.streamId;
-            if (typeof streamId === "string" && streamId.startsWith(CUSTOM_STREAM_PREFIX)) {
-                const userId = streamId.slice(CUSTOM_STREAM_PREFIX.length);
-                return <CustomVideoTile userId={userId} className={props.className} style={props.style} />;
-            }
-
-            const Original = currentOriginalVideoComponent;
-            return Original ? <Original {...props} ref={ref} /> : null;
-        });
-    }
-    return cachedWrappedVideoComponent;
-}
-
-// Referências originais para restaurar no stop()
-let origRtcMethods: Record<string, any> | null = null;
-let origGetVideoComponent: any = null;
-let origMediaEngineGetVideoComponent: any = null;
-let patchedMediaEngine: any = null;
-let patchedVideoProto: any = null;
-let origVideoProtoMethods: Record<string, any> | null = null;
-
-function patchVideoClassPrototype(VideoComp: any) {
-    if (!VideoComp || !VideoComp.prototype || typeof VideoComp.prototype.render !== "function") return;
-    if (patchedVideoProto === VideoComp.prototype) return;
-
-    const proto = VideoComp.prototype;
-    patchedVideoProto = proto;
-    origVideoProtoMethods = {
-        render: proto.render,
-        componentDidMount: proto.componentDidMount,
-        componentDidUpdate: proto.componentDidUpdate,
-        componentWillUnmount: proto.componentWillUnmount,
-    };
-
-    const isCustom = (inst: any) =>
-        typeof inst?.props?.streamId === "string" && inst.props.streamId.startsWith(CUSTOM_STREAM_PREFIX);
-
-    proto.render = function () {
-        if (isCustom(this)) {
-            const userId = this.props.streamId.slice(CUSTOM_STREAM_PREFIX.length);
-            return React.createElement(CustomVideoTile, {
-                userId,
-                className: this.props.className,
-                style: this.props.style,
-            });
-        }
-        return origVideoProtoMethods!.render.apply(this, arguments);
-    };
-
-    if (typeof origVideoProtoMethods.componentDidMount === "function") {
-        proto.componentDidMount = function () {
-            if (isCustom(this)) return;
-            return origVideoProtoMethods!.componentDidMount.apply(this, arguments);
-        };
-    }
-
-    if (typeof origVideoProtoMethods.componentDidUpdate === "function") {
-        proto.componentDidUpdate = function (prevProps: any) {
-            const wasCustom =
-                typeof prevProps?.streamId === "string" && prevProps.streamId.startsWith(CUSTOM_STREAM_PREFIX);
-            if (isCustom(this) || wasCustom) return;
-            return origVideoProtoMethods!.componentDidUpdate.apply(this, arguments);
-        };
-    }
-
-    if (typeof origVideoProtoMethods.componentWillUnmount === "function") {
-        proto.componentWillUnmount = function () {
-            if (isCustom(this)) return;
-            return origVideoProtoMethods!.componentWillUnmount.apply(this, arguments);
-        };
-    }
-
-    bridgeLogger.info("Patched DirectVideo.prototype.render:", VideoComp.displayName || VideoComp.name || "VideoComponent");
+    if (snap.isSharing && snap.localVideoTrack) return true;
+    return snap.remoteStreams.some(r => Boolean(r.videoTrack));
 }
 
 export function notifyNativeBridgeChanged() {
-    customVersion += 1;
     try {
         (ChannelRTCStore as any)?.emitChange?.();
     } catch {
-        // Ignora caso o store ainda não esteja pronto
+        // Ignora
     }
 }
 
@@ -435,133 +159,22 @@ export function installNativeVideoBridge(manager: CustomStreamManager) {
     }
 
     const rtc = ChannelRTCStore as any;
-    const mediaStore = MediaEngineStore as any;
+    if (!rtc || typeof rtc.getMode !== "function") return;
 
-    if (!rtc || !mediaStore) return;
-
-    origRtcMethods = {
-        getMode: rtc.getMode,
-        getParticipants: rtc.getParticipants,
-        getFilteredParticipants: rtc.getFilteredParticipants,
-        getVideoParticipants: rtc.getVideoParticipants,
-        getParticipant: rtc.getParticipant,
-        getSelectedParticipant: rtc.getSelectedParticipant,
-        getParticipantsVersion: rtc.getParticipantsVersion,
-    };
-
+    origGetMode = rtc.getMode;
     rtc.getMode = function (channelId: string) {
-        if (getLiveUserIdsForChannel(channelId).size > 0) {
+        if (hasLiveStreamInChannel(channelId)) {
             return "video";
         }
-        return origRtcMethods!.getMode.call(this, channelId);
+        return origGetMode!.call(this, channelId);
     };
-
-    rtc.getParticipants = function (channelId: string) {
-        const res = origRtcMethods!.getParticipants.call(this, channelId);
-        return decorateParticipantList(res, getLiveUserIdsForChannel(channelId));
-    };
-
-    rtc.getFilteredParticipants = function (channelId: string) {
-        const res = origRtcMethods!.getFilteredParticipants.call(this, channelId);
-        return decorateParticipantList(res, getLiveUserIdsForChannel(channelId));
-    };
-
-    rtc.getVideoParticipants = function (channelId: string) {
-        const origVideo: any[] = origRtcMethods!.getVideoParticipants.call(this, channelId) || [];
-        const liveIds = getLiveUserIdsForChannel(channelId);
-        if (liveIds.size === 0) return origVideo;
-
-        resetCachesIfNeeded();
-        const cached = videoListCache.get(origVideo);
-        if (cached) return cached;
-
-        const allParticipants: any[] = origRtcMethods!.getParticipants.call(this, channelId) || [];
-        const existingIds = new Set(origVideo.map(p => p?.user?.id ?? p?.id));
-        const merged = origVideo.map(p => decorateParticipant(p, liveIds));
-
-        for (const p of allParticipants) {
-            const uid = p?.user?.id ?? p?.id;
-            if (uid && liveIds.has(uid) && !existingIds.has(uid) && !p.stream) {
-                merged.push(decorateParticipant(p, liveIds));
-            }
-        }
-
-        videoListCache.set(origVideo, merged);
-        return merged;
-    };
-
-    rtc.getParticipant = function (channelId: string, participantId: string) {
-        const res = origRtcMethods!.getParticipant.call(this, channelId, participantId);
-        return decorateParticipant(res, getLiveUserIdsForChannel(channelId));
-    };
-
-    rtc.getSelectedParticipant = function (channelId: string) {
-        const res = origRtcMethods!.getSelectedParticipant.call(this, channelId);
-        return decorateParticipant(res, getLiveUserIdsForChannel(channelId));
-    };
-
-    if (typeof origRtcMethods.getParticipantsVersion === "function") {
-        rtc.getParticipantsVersion = function (channelId: string) {
-            const base = origRtcMethods!.getParticipantsVersion.call(this, channelId) || 0;
-            return getLiveUserIdsForChannel(channelId).size > 0 ? base + customVersion : base;
-        };
-    }
-
-    // Envolve MediaEngineStore.getVideoComponent() e faz patch no prototype de DirectVideo
-    const wrappedComp = getWrappedVideoComponent();
-    origGetVideoComponent = mediaStore.getVideoComponent;
-    if (typeof origGetVideoComponent === "function") {
-        currentOriginalVideoComponent = origGetVideoComponent.call(mediaStore);
-        bridgeLogger.info(
-            "MediaEngineStore.getVideoComponent:",
-            typeof currentOriginalVideoComponent,
-            (currentOriginalVideoComponent as any)?.displayName || (currentOriginalVideoComponent as any)?.name || "anon",
-            "hasProtoRender:",
-            Boolean((currentOriginalVideoComponent as any)?.prototype?.render)
-        );
-        patchVideoClassPrototype(currentOriginalVideoComponent);
-        mediaStore.getVideoComponent = function () {
-            const origComp = origGetVideoComponent.call(this);
-            if (origComp && origComp !== wrappedComp) {
-                currentOriginalVideoComponent = origComp;
-                patchVideoClassPrototype(origComp);
-            }
-            return wrappedComp;
-        };
-    }
-
-    // Envolve também mediaEngine.getVideoComponent() se existir
-    try {
-        const engine = mediaStore.getMediaEngine?.();
-        if (engine && typeof engine.getVideoComponent === "function") {
-            patchedMediaEngine = engine;
-            origMediaEngineGetVideoComponent = engine.getVideoComponent;
-            const engComp = origMediaEngineGetVideoComponent.call(engine);
-            patchVideoClassPrototype(engComp);
-            engine.getVideoComponent = function () {
-                const origComp = origMediaEngineGetVideoComponent.call(this);
-                if (origComp && origComp !== wrappedComp) {
-                    currentOriginalVideoComponent = origComp;
-                    patchVideoClassPrototype(origComp);
-                }
-                return wrappedComp;
-            };
-        }
-    } catch {
-        // Ignora se getMediaEngine não estiver disponível
-    }
 
     bridgeInstalled = true;
-    try {
-        mediaStore?.emitChange?.();
-    } catch {
-        // Ignora
-    }
     notifyNativeBridgeChanged();
 }
 
 export function uninstallNativeVideoBridge() {
-    cleanupAllRemoteAudio();
+    resetAllWatching();
 
     if (!bridgeInstalled) {
         activeManager = null;
@@ -569,34 +182,10 @@ export function uninstallNativeVideoBridge() {
     }
 
     const rtc = ChannelRTCStore as any;
-    const mediaStore = MediaEngineStore as any;
-
-    if (rtc && origRtcMethods) {
-        for (const [k, fn] of Object.entries(origRtcMethods)) {
-            if (fn) rtc[k] = fn;
-        }
+    if (rtc && origGetMode) {
+        rtc.getMode = origGetMode;
     }
-    origRtcMethods = null;
-
-    if (mediaStore && origGetVideoComponent) {
-        mediaStore.getVideoComponent = origGetVideoComponent;
-    }
-    origGetVideoComponent = null;
-
-    if (patchedMediaEngine && origMediaEngineGetVideoComponent) {
-        patchedMediaEngine.getVideoComponent = origMediaEngineGetVideoComponent;
-    }
-    patchedMediaEngine = null;
-    origMediaEngineGetVideoComponent = null;
-
-    if (patchedVideoProto && origVideoProtoMethods) {
-        for (const [k, fn] of Object.entries(origVideoProtoMethods)) {
-            if (fn) patchedVideoProto[k] = fn;
-        }
-    }
-    patchedVideoProto = null;
-    origVideoProtoMethods = null;
-
+    origGetMode = null;
     bridgeInstalled = false;
     activeManager = null;
 
@@ -605,4 +194,446 @@ export function uninstallNativeVideoBridge() {
     } catch {
         // Ignora
     }
+}
+
+// ===== Descoberta dos tiles nativos na grade de vídeo do Discord =====
+function extractUserIdFromFiber(el: HTMLElement): string | null {
+    const fiberKey = Object.keys(el).find(
+        k => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")
+    );
+    if (!fiberKey) return null;
+
+    let fiber = (el as any)[fiberKey];
+    for (let depth = 0; depth < 22 && fiber; depth++) {
+        const props = fiber.memoizedProps;
+        if (props) {
+            const candidates = [
+                props.participant?.user?.id,
+                props.participant?.id,
+                props.user?.id,
+                props.userId,
+                props.stream?.ownerId,
+            ];
+            for (const c of candidates) {
+                if (typeof c === "string" && SNOWFLAKE_RE.test(c)) {
+                    return c;
+                }
+            }
+        }
+        fiber = fiber.return;
+    }
+
+    return null;
+}
+
+function extractUserIdFromDom(el: HTMLElement): string | null {
+    const imgs = el.querySelectorAll("img[src]");
+    for (const img of Array.from(imgs)) {
+        const src = img.getAttribute("src") || "";
+        const match = src.match(/\/avatars\/(\d{17,20})\//);
+        if (match) return match[1];
+    }
+    return null;
+}
+
+function findNativeVideoTiles(): Map<string, HTMLElement> {
+    const map = new Map<string, HTMLElement>();
+    // Busca tanto na janela principal quanto em eventuais callContainer/tile da grade
+    const roots = Array.from(
+        document.querySelectorAll('[class*="callContainer_"], [class*="videoGridWrapper_"], [class*="pictureInPictureVideo_"]')
+    ) as HTMLElement[];
+
+    for (const root of roots) {
+        const candidates = Array.from(
+            root.querySelectorAll('[class*="tile_"], [class*="tileChild_"], [class*="videoFrame_"]')
+        ) as HTMLElement[];
+
+        for (const el of candidates) {
+            if (el.closest(".cs-tile-card")) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 110 || rect.height < 70) continue;
+
+            // Ignora elementos do header no topo da DM
+            const rootRect = root.getBoundingClientRect();
+            if (rect.top - rootRect.top < 36 && rect.height < 64) continue;
+
+            const userId = extractUserIdFromFiber(el) || extractUserIdFromDom(el);
+            if (!userId) continue;
+
+            const existing = map.get(userId);
+            // Prefere o elemento de tile mais interno que ainda ocupa o card inteiro
+            if (!existing || existing.contains(el)) {
+                map.set(userId, el);
+            }
+        }
+    }
+
+    return map;
+}
+
+interface NativeTileCardProps {
+    container: HTMLElement;
+    manager: CustomStreamManager;
+    userId: string;
+    displayName: string;
+    isSelf: boolean;
+    remoteStream: RemoteScreenStream | null;
+    localVideoTrack: MediaStreamTrack | null;
+    onStopSharing: () => void;
+    onOpenSettings: () => void;
+}
+
+function NativeTileCard({
+    container,
+    manager,
+    userId,
+    displayName,
+    isSelf,
+    remoteStream,
+    localVideoTrack,
+    onStopSharing,
+    onOpenSettings,
+}: NativeTileCardProps) {
+    const [, forceUpdate] = React.useReducer(x => x + 1, 0);
+    const [stats, setStats] = React.useState<StreamStats | null>(null);
+    const videoRef = React.useRef<HTMLVideoElement | null>(null);
+    const prevBytesRef = React.useRef({ bytes: 0, timestamp: 0 });
+
+    React.useEffect(() => {
+        viewerListeners.add(forceUpdate);
+        return () => {
+            viewerListeners.delete(forceUpdate);
+        };
+    }, []);
+
+    React.useEffect(() => {
+        const computed = window.getComputedStyle(container);
+        if (computed.position === "static") {
+            container.style.position = "relative";
+        }
+    }, [container]);
+
+    const pref = getViewerPref(userId);
+    const isWatching = pref.watching;
+
+    // Anexa vídeo quando estiver assistindo (ou prévia borrada de fundo no botão Assistir)
+    React.useEffect(() => {
+        const el = videoRef.current;
+        if (!el) return;
+
+        if (remoteStream?.videoTrack) {
+            remoteStream.videoTrack.attach(el);
+            return () => {
+                remoteStream.videoTrack?.detach(el);
+            };
+        }
+
+        if (isSelf && localVideoTrack) {
+            el.srcObject = new MediaStream([localVideoTrack]);
+            return () => {
+                el.srcObject = null;
+            };
+        }
+
+        el.srcObject = null;
+    }, [remoteStream?.videoTrack, isSelf, localVideoTrack]);
+
+    // Coleta Stats em tempo real enquanto estiver assistindo
+    React.useEffect(() => {
+        if (!isWatching || !pref.showStats) {
+            setStats(null);
+            return;
+        }
+
+        prevBytesRef.current = { bytes: 0, timestamp: 0 };
+        const timer = window.setInterval(async () => {
+            const s = await manager.getVideoStats(remoteStream?.videoTrack ?? null, prevBytesRef.current);
+            setStats(s);
+        }, 1000);
+
+        return () => window.clearInterval(timer);
+    }, [isWatching, pref.showStats, remoteStream?.videoTrack, manager]);
+
+    const userObj = UserStore.getUser(userId);
+    const avatarUrl = userObj?.getAvatarURL?.(undefined, 80, false);
+
+    const handleFullscreen = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const target = container;
+        if (document.fullscreenElement) {
+            document.exitFullscreen().catch(() => {});
+        } else {
+            target.requestFullscreen().catch(() => {});
+        }
+    };
+
+    const handlePiP = async (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const v = videoRef.current;
+        if (!v) return;
+        try {
+            if (document.pictureInPictureElement) {
+                await document.exitPictureInPicture();
+            } else {
+                await v.requestPictureInPicture();
+            }
+        } catch {
+            // Ignora
+        }
+    };
+
+    const card = (
+        <div className={`cs-tile-card ${isWatching ? "cs-tile-watching" : "cs-tile-preview"}`}>
+            {/* Vídeo (nítido quando assistindo, ou preview sutil embaçado antes de clicar "Assistir transmissão") */}
+            <video
+                ref={videoRef}
+                className={`cs-tile-video ${isWatching ? "" : "cs-tile-video-blurred"}`}
+                autoPlay
+                playsInline
+                muted
+            />
+
+            {/* Selo AO VIVO no canto superior direito (igual ao Discord) */}
+            <div className="cs-tile-top-right">
+                <span className="cs-live-pill">AO VIVO</span>
+            </div>
+
+            {/* Estado ANTES de assistir: botão "Assistir transmissão" igual ao Discord original */}
+            {!isWatching && (
+                <div
+                    className="cs-watch-prompt"
+                    onClick={e => {
+                        e.stopPropagation();
+                        setUserWatching(userId, true);
+                    }}
+                >
+                    {avatarUrl && <img className="cs-watch-avatar" src={avatarUrl} alt={displayName} />}
+                    <div className="cs-watch-caption">
+                        {isSelf ? "Você está transmitindo sua tela" : `${displayName} está ao vivo`}
+                    </div>
+                    <div className="cs-watch-actions">
+                        <button
+                            type="button"
+                            className="cs-watch-btn"
+                            onClick={e => {
+                                e.stopPropagation();
+                                setUserWatching(userId, true);
+                            }}
+                        >
+                            {isSelf ? "Ver prévia" : "Assistir transmissão"}
+                        </button>
+                        {isSelf && (
+                            <button
+                                type="button"
+                                className="cs-stop-pill-btn"
+                                onClick={e => {
+                                    e.stopPropagation();
+                                    onStopSharing();
+                                }}
+                            >
+                                Parar
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Estado ASSISTINDO: Stats + controles no hover (clicar fora dos botões usa o Foco nativo do Discord!) */}
+            {isWatching && (
+                <>
+                    {pref.showStats && stats && (
+                        <div className="cs-native-stats">
+                            {stats.width}x{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps ·{" "}
+                            {stats.codec}
+                            {stats.encoder ? ` (${stats.encoder})` : ""}
+                            {stats.limitReason && stats.limitReason !== "none" ? ` · limit:${stats.limitReason}` : ""}
+                            {stats.transport ? ` · ${stats.transport}` : ""}
+                        </div>
+                    )}
+
+                    <div
+                        className="cs-native-controls"
+                        onClick={e => e.stopPropagation()}
+                        onMouseDown={e => e.stopPropagation()}
+                    >
+                        {!isSelf && remoteStream?.audioTrack && (
+                            <>
+                                <button
+                                    type="button"
+                                    className="cs-btn cs-btn-dark"
+                                    onClick={() => updateViewerPref(userId, { muted: !pref.muted })}
+                                    title="Mutar áudio da transmissão"
+                                >
+                                    {pref.muted ? "🔇" : "🔊"}
+                                </button>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={1}
+                                    step={0.05}
+                                    value={pref.muted ? 0 : pref.volume}
+                                    onChange={e => updateViewerPref(userId, { muted: false, volume: Number(e.target.value) })}
+                                    className="cs-volume"
+                                    title="Volume da transmissão"
+                                />
+                            </>
+                        )}
+
+                        <div style={{ flex: 1 }} />
+
+                        {isSelf && (
+                            <>
+                                <button type="button" className="cs-btn cs-btn-dark" onClick={onOpenSettings} title="Alterar tela/qualidade">
+                                    ⚙️
+                                </button>
+                                <button type="button" className="cs-btn cs-btn-danger" onClick={onStopSharing}>
+                                    Parar
+                                </button>
+                            </>
+                        )}
+
+                        <button
+                            type="button"
+                            className="cs-btn cs-btn-dark"
+                            onClick={() => updateViewerPref(userId, { showStats: !pref.showStats })}
+                            title="Mostrar/ocultar estatísticas"
+                        >
+                            Stats
+                        </button>
+                        <button type="button" className="cs-btn cs-btn-dark" onClick={e => void handlePiP(e)} title="Picture-in-Picture">
+                            PiP
+                        </button>
+                        <button type="button" className="cs-btn cs-btn-dark" onClick={handleFullscreen} title="Tela cheia">
+                            ⛶
+                        </button>
+                        <button
+                            type="button"
+                            className="cs-btn cs-btn-dark"
+                            onClick={() => setUserWatching(userId, false)}
+                            title={isSelf ? "Ocultar prévia" : "Parar de assistir"}
+                        >
+                            ✕
+                        </button>
+                    </div>
+                </>
+            )}
+
+            {/* Nome do usuário no canto inferior esquerdo */}
+            <div className="cs-tile-name-pill">{displayName}</div>
+        </div>
+    );
+
+    return ReactDOM.createPortal(card, container);
+}
+
+export interface NativeTilePortalHostProps {
+    manager: CustomStreamManager;
+    voiceChannelId: string | null;
+    onStopSharing: () => void;
+    onOpenSettings: () => void;
+}
+
+export function NativeTilePortalHost({
+    manager,
+    voiceChannelId,
+    onStopSharing,
+    onOpenSettings,
+}: NativeTilePortalHostProps) {
+    const [state, setState] = React.useState<StreamStateSnapshot>(() => manager.getSnapshot());
+    const [tiles, setTiles] = React.useState<Map<string, HTMLElement>>(() => new Map());
+    const loggedOnceRef = React.useRef(false);
+
+    React.useEffect(() => manager.subscribe(setState), [manager]);
+
+    const hasAnyStream = Boolean(voiceChannelId && (state.isSharing || state.remoteStreams.some(r => r.videoTrack)));
+
+    React.useEffect(() => {
+        if (!hasAnyStream) {
+            setTiles(new Map());
+            loggedOnceRef.current = false;
+            return;
+        }
+
+        const scan = () => {
+            const found = findNativeVideoTiles();
+            if (!loggedOnceRef.current && found.size > 0) {
+                loggedOnceRef.current = true;
+                bridgeLogger.info("Tiles nativos encontrados na call:", Array.from(found.keys()).join(", "));
+            }
+            setTiles(prev => {
+                if (prev.size === found.size) {
+                    let same = true;
+                    for (const [k, v] of found.entries()) {
+                        if (prev.get(k) !== v) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same) return prev;
+                }
+                return found;
+            });
+        };
+
+        scan();
+        const timer = window.setInterval(scan, 500);
+        const observer = new MutationObserver(scan);
+        observer.observe(document.body, { childList: true, subtree: true });
+
+        return () => {
+            window.clearInterval(timer);
+            observer.disconnect();
+        };
+    }, [hasAnyStream, state.isSharing, state.remoteStreams.length]);
+
+    if (!hasAnyStream) return null;
+
+    const currentUser = UserStore.getCurrentUser();
+    const selfId = currentUser?.id;
+    const selfName = currentUser?.globalName || currentUser?.username || "Você";
+
+    const nodes: React.ReactNode[] = [];
+
+    if (state.isSharing && selfId && state.localVideoTrack) {
+        const selfTile = tiles.get(selfId);
+        if (selfTile) {
+            nodes.push(
+                <NativeTileCard
+                    key={`self-${selfId}`}
+                    container={selfTile}
+                    manager={manager}
+                    userId={selfId}
+                    displayName={selfName}
+                    isSelf
+                    remoteStream={null}
+                    localVideoTrack={state.localVideoTrack}
+                    onStopSharing={onStopSharing}
+                    onOpenSettings={onOpenSettings}
+                />
+            );
+        }
+    }
+
+    for (const remote of state.remoteStreams) {
+        if (!remote.videoTrack) continue;
+        const tile = tiles.get(remote.participantId);
+        if (!tile) continue;
+
+        nodes.push(
+            <NativeTileCard
+                key={`remote-${remote.participantId}`}
+                container={tile}
+                manager={manager}
+                userId={remote.participantId}
+                displayName={remote.displayName}
+                isSelf={false}
+                remoteStream={remote}
+                localVideoTrack={null}
+                onStopSharing={onStopSharing}
+                onOpenSettings={onOpenSettings}
+            />
+        );
+    }
+
+    return <>{nodes}</>;
 }

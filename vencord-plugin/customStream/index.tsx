@@ -20,9 +20,11 @@ import { ConnectionState, VideoCodec } from "livekit-client";
 
 import { GoLiveModal } from "./GoLiveModal";
 import {
-    cleanupAllRemoteAudio,
     installNativeVideoBridge,
+    NativeTilePortalHost,
     notifyNativeBridgeChanged,
+    resetAllWatching,
+    setUserWatching,
     syncRemoteAudioElements,
     uninstallNativeVideoBridge,
 } from "./NativeVideoBridge";
@@ -240,11 +242,11 @@ function syncChannelState() {
 
     if (prevVc !== vcId) {
         if (!vcId) {
-            cleanupAllRemoteAudio();
+            resetAllWatching();
             void manager.disconnect();
             notifyNativeBridgeChanged();
         } else {
-            cleanupAllRemoteAudio();
+            resetAllWatching();
             void connectToVoiceRoom(vcId).catch(err => {
                 logger.warn("Auto-conexão falhou:", err);
             });
@@ -292,38 +294,49 @@ function handleKeyDown(e: KeyboardEvent) {
 
 function ModalRootContainer() {
     const ui = useUiState();
-    if (!ui.goLiveModalOpen) return null;
-
     const snap = manager.getSnapshot();
 
     return (
-        <GoLiveModal
-            initialOptions={{
-                resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
-                fps: Number(settings.store.defaultFps) || 60,
-                bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
-                codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
-                contentHint: "motion",
-                includeAudio: true,
-            }}
-            isCurrentlySharing={snap.isSharing}
-            onLoadDesktopSources={requestDesktopSources}
-            onStartShare={async (opts: StreamPublishOptions) => {
-                const currentVc = SelectedChannelStore.getVoiceChannelId();
-                if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
-                if (!settings.store.roomSecret.trim()) {
-                    throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
-                }
-                await connectToVoiceRoom(currentVc);
-                await manager.startScreenShare(opts);
-                notifyNativeBridgeChanged();
-            }}
-            onStopShare={async () => {
-                await manager.stopScreenShare();
-                notifyNativeBridgeChanged();
-            }}
-            onClose={closeGoLiveModal}
-        />
+        <>
+            <NativeTilePortalHost
+                manager={manager}
+                voiceChannelId={ui.voiceChannelId}
+                onStopSharing={() => {
+                    void manager.stopScreenShare().then(() => notifyNativeBridgeChanged());
+                }}
+                onOpenSettings={openGoLiveModal}
+            />
+
+            {ui.goLiveModalOpen && (
+                <GoLiveModal
+                    initialOptions={{
+                        resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
+                        fps: Number(settings.store.defaultFps) || 60,
+                        bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
+                        codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
+                        contentHint: "motion",
+                        includeAudio: true,
+                    }}
+                    isCurrentlySharing={snap.isSharing}
+                    onLoadDesktopSources={requestDesktopSources}
+                    onStartShare={async (opts: StreamPublishOptions) => {
+                        const currentVc = SelectedChannelStore.getVoiceChannelId();
+                        if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
+                        if (!settings.store.roomSecret.trim()) {
+                            throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
+                        }
+                        await connectToVoiceRoom(currentVc);
+                        await manager.startScreenShare(opts);
+                        notifyNativeBridgeChanged();
+                    }}
+                    onStopShare={async () => {
+                        await manager.stopScreenShare();
+                        notifyNativeBridgeChanged();
+                    }}
+                    onClose={closeGoLiveModal}
+                />
+            )}
+        </>
     );
 }
 
@@ -336,7 +349,10 @@ function PanelBarRoot() {
             voiceChannelId={ui.voiceChannelId}
             watchingUserId={null}
             onOpenGoLiveModal={openGoLiveModal}
-            onWatchUser={() => focusVoiceChannel()}
+            onWatchUser={uid => {
+                setUserWatching(uid, true);
+                focusVoiceChannel();
+            }}
             onStopSharing={() => {
                 void manager.stopScreenShare().then(() => notifyNativeBridgeChanged());
             }}
@@ -432,8 +448,15 @@ export default definePlugin({
                 <VoiceLiveBadge
                     manager={manager}
                     userId={userId}
-                    onWatchUser={() => focusVoiceChannel()}
-                    onOpenSelfPreview={() => focusVoiceChannel()}
+                    onWatchUser={uid => {
+                        setUserWatching(uid, true);
+                        focusVoiceChannel();
+                    }}
+                    onOpenSelfPreview={() => {
+                        const selfId = UserStore.getCurrentUser()?.id;
+                        if (selfId) setUserWatching(selfId, true);
+                        focusVoiceChannel();
+                    }}
                 />
             );
         },
