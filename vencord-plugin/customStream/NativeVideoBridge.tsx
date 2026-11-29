@@ -307,6 +307,8 @@ function NativeTileCard({
 }: NativeTileCardProps) {
     const [, forceUpdate] = React.useReducer(x => x + 1, 0);
     const [stats, setStats] = React.useState<StreamStats | null>(null);
+    const [hovered, setHovered] = React.useState(false);
+    const [isFocusedTile, setIsFocusedTile] = React.useState(false);
     const cardRef = React.useRef<HTMLDivElement | null>(null);
     const videoRef = React.useRef<HTMLVideoElement | null>(null);
     const prevBytesRef = React.useRef({ bytes: 0, timestamp: 0 });
@@ -318,11 +320,43 @@ function NativeTileCard({
         };
     }, []);
 
+    // Detecta hover no tile pai (para permitir pointer-events: none no vídeo sem perder os controles!)
+    // e detecta se o tile está no modo Foco (encostando no topo/rodapé da call) para afastar stats/controles das barras do Discord
     React.useEffect(() => {
         const computed = window.getComputedStyle(container);
         if (computed.position === "static") {
             container.style.position = "relative";
         }
+
+        const onEnter = () => setHovered(true);
+        const onLeave = () => setHovered(false);
+        container.addEventListener("mouseenter", onEnter);
+        container.addEventListener("mouseleave", onLeave);
+
+        const checkLayout = () => {
+            const callEl = container.closest('[class*="callContainer_"]') as HTMLElement | null;
+            if (!callEl) {
+                setIsFocusedTile(false);
+                return;
+            }
+            const cRect = callEl.getBoundingClientRect();
+            const tRect = container.getBoundingClientRect();
+            const touchesTopOrBottom =
+                tRect.height >= cRect.height * 0.72 ||
+                tRect.top - cRect.top < 42 ||
+                cRect.bottom - tRect.bottom < 72;
+            setIsFocusedTile(touchesTopOrBottom);
+        };
+
+        checkLayout();
+        const ro = new ResizeObserver(checkLayout);
+        ro.observe(container);
+
+        return () => {
+            container.removeEventListener("mouseenter", onEnter);
+            container.removeEventListener("mouseleave", onLeave);
+            ro.disconnect();
+        };
     }, [container]);
 
     const pref = getViewerPref(userId);
@@ -398,7 +432,12 @@ function NativeTileCard({
     };
 
     const card = (
-        <div ref={cardRef} className={`cs-tile-card ${isWatching ? "cs-tile-watching" : "cs-tile-preview"}`}>
+        <div
+            ref={cardRef}
+            className={`cs-tile-card ${isWatching ? "cs-tile-watching" : "cs-tile-preview"} ${
+                isFocusedTile ? "cs-tile-focused" : ""
+            } ${hovered ? "cs-tile-hovered" : ""}`}
+        >
             {/* Vídeo (nítido quando assistindo, ou preview sutil embaçado antes de clicar "Assistir transmissão") */}
             <video
                 ref={videoRef}
@@ -493,8 +532,6 @@ function NativeTileCard({
                                 />
                             </>
                         )}
-
-                        <div style={{ flex: 1 }} />
 
                         {isSelf && (
                             <>

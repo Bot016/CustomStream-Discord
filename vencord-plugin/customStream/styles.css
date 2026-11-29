@@ -162,7 +162,7 @@
 .cs-tile-card {
     position: absolute;
     inset: 0;
-    z-index: 15;
+    z-index: 2;
     border-radius: inherit;
     background: #000000;
     overflow: hidden;
@@ -171,22 +171,34 @@
     justify-content: center;
 }
 
+/* Quando assistindo, deixa cliques passarem direto para o Discord (Foco, Grade, botão de participantes, etc.) */
+.cs-tile-watching {
+    pointer-events: none;
+}
+
 .cs-tile-card:fullscreen,
 .cs-tile-card:-webkit-full-screen {
-    position: fixed;
-    inset: 0;
-    width: 100vw;
-    height: 100vh;
-    border-radius: 0;
-    z-index: 99999;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    border-radius: 0 !important;
+    z-index: 99999 !important;
+    pointer-events: auto !important;
+    background: #000000 !important;
 }
 
 .cs-tile-video {
     width: 100%;
     height: 100%;
+    max-width: 100%;
+    max-height: 100%;
     object-fit: contain;
     background: #000000;
     transform: none !important;
+    pointer-events: none;
 }
 
 .cs-tile-video-blurred {
@@ -203,6 +215,11 @@
     pointer-events: none;
 }
 
+/* No modo Foco (tile ocupa a altura toda), afasta selo e stats do cabeçalho do Discord */
+.cs-tile-focused:not(:fullscreen) .cs-tile-top-right {
+    top: 56px;
+}
+
 .cs-watch-prompt {
     position: absolute;
     inset: 0;
@@ -216,6 +233,7 @@
     background: rgba(17, 18, 20, 0.35);
     cursor: pointer;
     text-align: center;
+    pointer-events: auto;
 }
 
 .cs-watch-avatar {
@@ -287,7 +305,11 @@
     pointer-events: none;
 }
 
-.cs-tile-watching:hover .cs-tile-name-pill {
+.cs-tile-focused:not(:fullscreen) .cs-tile-name-pill {
+    display: none;
+}
+
+.cs-tile-watching.cs-tile-hovered .cs-tile-name-pill {
     opacity: 0;
 }
 
@@ -305,23 +327,41 @@
     pointer-events: none;
 }
 
-.cs-native-controls {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 6;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
-    opacity: 0;
-    transition: opacity 0.16s ease;
+.cs-tile-focused:not(:fullscreen) .cs-native-stats {
+    top: 56px;
 }
 
-.cs-tile-card:hover .cs-native-controls {
+/* Barra compacta flutuante centralizada — nunca encosta nos controles inferiores do Discord */
+.cs-native-controls {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(17, 18, 20, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s ease;
+    white-space: nowrap;
+}
+
+/* No modo Foco, fica acima da barra de botões da call do Discord (84px do fundo) */
+.cs-tile-focused:not(:fullscreen) .cs-native-controls {
+    bottom: 86px;
+}
+
+.cs-tile-hovered .cs-native-controls,
+.cs-tile-card:fullscreen:hover .cs-native-controls,
+.cs-native-controls:hover {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .cs-volume {
