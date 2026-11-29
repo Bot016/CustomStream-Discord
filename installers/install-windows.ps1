@@ -40,7 +40,12 @@ if (-not (Test-Path (Join-Path $DistDir "patcher.js"))) {
 }
 
 Write-Host "==> Injetando no Discord (escolha sua versao do Discord abaixo)..." -ForegroundColor Green
-& $InstallerExe --install
+try {
+    & $InstallerExe --install
+} finally {
+    Remove-Item Env:VENCORD_USER_DATA_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:VENCORD_DEV_INSTALL -ErrorAction SilentlyContinue
+}
 
 Write-Host ""
 Write-Host "Pronto! Feche completamente o Discord (inclusive da bandeja) e abra novamente." -ForegroundColor Green
