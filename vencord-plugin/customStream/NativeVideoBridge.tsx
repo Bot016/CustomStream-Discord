@@ -327,18 +327,24 @@ function CustomVideoTile({ userId, className, style }: { userId: string; classNa
 }
 
 let currentOriginalVideoComponent: React.ComponentType<any> | null = null;
+let cachedWrappedVideoComponent: React.ComponentType<any> | null = null;
 
-// Componente estável retornado por MediaEngineStore.getVideoComponent() (com forwardRef)
-const WrappedDiscordVideoComponent = React.forwardRef(function WrappedDiscordVideoComponent(props: any, ref: any) {
-    const streamId = props?.streamId;
-    if (typeof streamId === "string" && streamId.startsWith(CUSTOM_STREAM_PREFIX)) {
-        const userId = streamId.slice(CUSTOM_STREAM_PREFIX.length);
-        return <CustomVideoTile userId={userId} className={props.className} style={props.style} />;
+// Criado de forma lazy (só após o React do Webpack estar inicializado)
+function getWrappedVideoComponent(): React.ComponentType<any> {
+    if (!cachedWrappedVideoComponent) {
+        cachedWrappedVideoComponent = React.forwardRef(function WrappedDiscordVideoComponent(props: any, ref: any) {
+            const streamId = props?.streamId;
+            if (typeof streamId === "string" && streamId.startsWith(CUSTOM_STREAM_PREFIX)) {
+                const userId = streamId.slice(CUSTOM_STREAM_PREFIX.length);
+                return <CustomVideoTile userId={userId} className={props.className} style={props.style} />;
+            }
+
+            const Original = currentOriginalVideoComponent;
+            return Original ? <Original {...props} ref={ref} /> : null;
+        });
     }
-
-    const Original = currentOriginalVideoComponent;
-    return Original ? <Original {...props} ref={ref} /> : null;
-});
+    return cachedWrappedVideoComponent;
+}
 
 // Referências originais para restaurar no stop()
 let origRtcMethods: Record<string, any> | null = null;
@@ -436,15 +442,16 @@ export function installNativeVideoBridge(manager: CustomStreamManager) {
     }
 
     // Envolve MediaEngineStore.getVideoComponent()
+    const wrappedComp = getWrappedVideoComponent();
     origGetVideoComponent = mediaStore.getVideoComponent;
     if (typeof origGetVideoComponent === "function") {
         currentOriginalVideoComponent = origGetVideoComponent.call(mediaStore);
         mediaStore.getVideoComponent = function () {
             const origComp = origGetVideoComponent.call(this);
-            if (origComp && origComp !== WrappedDiscordVideoComponent) {
+            if (origComp && origComp !== wrappedComp) {
                 currentOriginalVideoComponent = origComp;
             }
-            return WrappedDiscordVideoComponent;
+            return wrappedComp;
         };
     }
 
@@ -456,10 +463,10 @@ export function installNativeVideoBridge(manager: CustomStreamManager) {
             origMediaEngineGetVideoComponent = engine.getVideoComponent;
             engine.getVideoComponent = function () {
                 const origComp = origMediaEngineGetVideoComponent.call(this);
-                if (origComp && origComp !== WrappedDiscordVideoComponent) {
+                if (origComp && origComp !== wrappedComp) {
                     currentOriginalVideoComponent = origComp;
                 }
-                return WrappedDiscordVideoComponent;
+                return wrappedComp;
             };
         }
     } catch {
