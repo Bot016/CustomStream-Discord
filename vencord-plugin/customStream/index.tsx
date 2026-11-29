@@ -1,29 +1,32 @@
 /*
- * CustomStream - Vencord Userplugin (Integração Nativa no Discord)
+ * CustomStream - Vencord Userplugin (Injeção Nativa na Engine de Vídeo do Discord)
  *
- * - Conecta automaticamente na sala do canal de voz atual
- * - Intercepta o botão nativo "Compartilhar sua tela" do Discord (Shift+Clique abre o original)
- * - Exibe barra compacta acima do AccountPanel (canto inferior esquerdo)
- * - Exibe selo "AO VIVO" ao lado do usuário na lista do canal de voz + menu de clique direito
- * - Renderiza o vídeo dentro da própria tela da call (e mini-player PiP ao ir para canais de texto)
+ * - Injeta streams do LiveKit diretamente no ChannelRTCStore + MediaEngineStore.getVideoComponent()
+ *   para que a transmissão apareça DENTRO do próprio card do usuário no Discord (DM, servidor,
+ *   grade, foco, tela cheia, popout e PiP 100% nativos do Discord!).
+ * - Botão dedicado "Transmitir" na barra do CustomStream acima do AccountPanel (canto inferior esquerdo).
+ * - Selo "AO VIVO" na lista lateral do canal de voz.
  */
 
 import "./styles.css";
 
-import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
 import ErrorBoundary from "@components/ErrorBoundary";
-import { ScreenshareIcon } from "@components/Icons";
 import { Logger } from "@utils/Logger";
 import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { findByProps } from "@webpack";
-import { FluxDispatcher, Menu, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
+import { ChannelRouter, FluxDispatcher, React, ReactDOM, SelectedChannelStore, UserStore } from "@webpack/common";
 import { ConnectionState, VideoCodec } from "livekit-client";
 
 import { GoLiveModal } from "./GoLiveModal";
+import {
+    cleanupAllRemoteAudio,
+    installNativeVideoBridge,
+    notifyNativeBridgeChanged,
+    syncRemoteAudioElements,
+    uninstallNativeVideoBridge,
+} from "./NativeVideoBridge";
 import { CustomStreamManager, ResolutionPreset, StreamPublishOptions } from "./streamManager";
-import { StreamStage } from "./StreamStage";
-import { UserTileStreams } from "./UserTileStream";
 import { VoiceLiveBadge, VoicePanelBar } from "./VoicePanelBar";
 
 const logger = new Logger("CustomStream");
@@ -54,11 +57,6 @@ export const settings = definePluginSettings({
     overrideDiscordShareButton: {
         type: OptionType.BOOLEAN,
         description: "Substituir também o botão nativo 'Compartilhe sua tela' do Discord (opcional; desativado por padrão)",
-        default: false,
-    },
-    autoWatchIncoming: {
-        type: OptionType.BOOLEAN,
-        description: "Abrir automaticamente a stream quando um amigo começar a transmitir na sua call",
         default: false,
     },
     defaultResolution: {
@@ -106,17 +104,11 @@ const manager = new CustomStreamManager();
 
 interface UiState {
     voiceChannelId: string | null;
-    selectedChannelId: string | null;
-    watchingUserId: string | null;
-    showSelfPreview: boolean;
     goLiveModalOpen: boolean;
 }
 
 const uiState: UiState = {
     voiceChannelId: null,
-    selectedChannelId: null,
-    watchingUserId: null,
-    showSelfPreview: false,
     goLiveModalOpen: false,
 };
 
@@ -137,7 +129,6 @@ function useUiState(): UiState {
 }
 
 let connectingChannelId: string | null = null;
-let lastKnownRemoteIds = new Set<string>();
 
 async function connectToVoiceRoom(channelId: string): Promise<void> {
     const snap = manager.getSnapshot();
@@ -197,7 +188,6 @@ async function connectToVoiceRoom(channelId: string): Promise<void> {
             throw new Error(tokenData.error || "Falha ao obter token do servidor de stream.");
         }
 
-        // Verifica se o usuário ainda está no mesmo canal de voz
         if (SelectedChannelStore.getVoiceChannelId() !== channelId) {
             return;
         }
@@ -220,22 +210,14 @@ async function requestDesktopSources() {
     return res.sources ?? null;
 }
 
-function watchUser(userId: string) {
-    uiState.watchingUserId = userId;
-    uiState.showSelfPreview = false;
-    emitUi();
-}
-
-function openSelfPreview() {
-    uiState.watchingUserId = null;
-    uiState.showSelfPreview = true;
-    emitUi();
-}
-
-function closeViewer() {
-    uiState.watchingUserId = null;
-    uiState.showSelfPreview = false;
-    emitUi();
+function focusVoiceChannel() {
+    const vcId = SelectedChannelStore.getVoiceChannelId();
+    if (!vcId) return;
+    try {
+        ChannelRouter.transitionToChannel(vcId);
+    } catch {
+        // Ignora se já estiver no canal
+    }
 }
 
 function openGoLiveModal() {
@@ -252,25 +234,21 @@ function closeGoLiveModal() {
 
 function syncChannelState() {
     const vcId = SelectedChannelStore.getVoiceChannelId() ?? null;
-    const selId = SelectedChannelStore.getChannelId() ?? null;
     const prevVc = uiState.voiceChannelId;
 
     uiState.voiceChannelId = vcId;
-    uiState.selectedChannelId = selId;
 
     if (prevVc !== vcId) {
         if (!vcId) {
-            uiState.watchingUserId = null;
-            uiState.showSelfPreview = false;
-            lastKnownRemoteIds.clear();
+            cleanupAllRemoteAudio();
             void manager.disconnect();
+            notifyNativeBridgeChanged();
         } else {
-            uiState.watchingUserId = null;
-            uiState.showSelfPreview = false;
-            lastKnownRemoteIds.clear();
+            cleanupAllRemoteAudio();
             void connectToVoiceRoom(vcId).catch(err => {
                 logger.warn("Auto-conexão falhou:", err);
             });
+            notifyNativeBridgeChanged();
         }
     }
 
@@ -285,8 +263,7 @@ function handleDocumentClickCapture(e: MouseEvent) {
     const btn = target?.closest("button, [role='button']") as HTMLElement | null;
     if (!btn) return;
 
-    // Ignora botões internos do próprio CustomStream
-    if (btn.closest(".cs-modal, .cs-stage, .cs-panel-bar, .cs-tile-overlay")) return;
+    if (btn.closest(".cs-modal, .cs-panel-bar, .cs-native-video-wrap")) return;
 
     const labels = [
         btn.getAttribute("aria-label") || "",
@@ -313,79 +290,40 @@ function handleKeyDown(e: KeyboardEvent) {
     }
 }
 
-function StageRoot() {
+function ModalRootContainer() {
     const ui = useUiState();
+    if (!ui.goLiveModalOpen) return null;
+
     const snap = manager.getSnapshot();
 
     return (
-        <>
-            <UserTileStreams
-                manager={manager}
-                voiceChannelId={ui.voiceChannelId}
-                selectedChannelId={ui.selectedChannelId}
-                watchingUserId={ui.watchingUserId}
-                showSelfPreview={ui.showSelfPreview}
-                onWatchUser={watchUser}
-                onExpandSelf={openSelfPreview}
-                onStopSharing={() => {
-                    void manager.stopScreenShare();
-                    uiState.showSelfPreview = false;
-                    emitUi();
-                }}
-            />
-
-            <StreamStage
-                manager={manager}
-                voiceChannelId={ui.voiceChannelId}
-                selectedChannelId={ui.selectedChannelId}
-                watchingUserId={ui.watchingUserId}
-                showSelfPreview={ui.showSelfPreview}
-                onSelectWatchUser={id => {
-                    uiState.watchingUserId = id;
-                    emitUi();
-                }}
-                onCloseViewer={closeViewer}
-                onOpenGoLiveModal={openGoLiveModal}
-                onStopSharing={() => {
-                    void manager.stopScreenShare();
-                    uiState.showSelfPreview = false;
-                    emitUi();
-                }}
-            />
-
-            {ui.goLiveModalOpen && (
-                <GoLiveModal
-                    initialOptions={{
-                        resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
-                        fps: Number(settings.store.defaultFps) || 60,
-                        bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
-                        codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
-                        contentHint: "motion",
-                        includeAudio: true,
-                    }}
-                    isCurrentlySharing={snap.isSharing}
-                    onLoadDesktopSources={requestDesktopSources}
-                    onStartShare={async (opts: StreamPublishOptions) => {
-                        const currentVc = SelectedChannelStore.getVoiceChannelId();
-                        if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
-                        if (!settings.store.roomSecret.trim()) {
-                            throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
-                        }
-                        await connectToVoiceRoom(currentVc);
-                        await manager.startScreenShare(opts);
-                        // Fica no próprio quadradinho do usuário na grade (clique no card para expandir)
-                        uiState.showSelfPreview = false;
-                        emitUi();
-                    }}
-                    onStopShare={async () => {
-                        await manager.stopScreenShare();
-                        uiState.showSelfPreview = false;
-                        emitUi();
-                    }}
-                    onClose={closeGoLiveModal}
-                />
-            )}
-        </>
+        <GoLiveModal
+            initialOptions={{
+                resolution: (settings.store.defaultResolution as ResolutionPreset) || "1080p",
+                fps: Number(settings.store.defaultFps) || 60,
+                bitrateMbps: Number(settings.store.defaultBitrateMbps) || 8,
+                codec: (settings.store.defaultCodec as VideoCodec) || "vp8",
+                contentHint: "motion",
+                includeAudio: true,
+            }}
+            isCurrentlySharing={snap.isSharing}
+            onLoadDesktopSources={requestDesktopSources}
+            onStartShare={async (opts: StreamPublishOptions) => {
+                const currentVc = SelectedChannelStore.getVoiceChannelId();
+                if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
+                if (!settings.store.roomSecret.trim()) {
+                    throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
+                }
+                await connectToVoiceRoom(currentVc);
+                await manager.startScreenShare(opts);
+                notifyNativeBridgeChanged();
+            }}
+            onStopShare={async () => {
+                await manager.stopScreenShare();
+                notifyNativeBridgeChanged();
+            }}
+            onClose={closeGoLiveModal}
+        />
     );
 }
 
@@ -396,13 +334,11 @@ function PanelBarRoot() {
         <VoicePanelBar
             manager={manager}
             voiceChannelId={ui.voiceChannelId}
-            watchingUserId={ui.watchingUserId}
+            watchingUserId={null}
             onOpenGoLiveModal={openGoLiveModal}
-            onWatchUser={watchUser}
+            onWatchUser={() => focusVoiceChannel()}
             onStopSharing={() => {
-                void manager.stopScreenShare();
-                uiState.showSelfPreview = false;
-                emitUi();
+                void manager.stopScreenShare().then(() => notifyNativeBridgeChanged());
             }}
             onReconnect={() => {
                 if (ui.voiceChannelId) {
@@ -415,65 +351,47 @@ function PanelBarRoot() {
     );
 }
 
-const userContextPatch: NavContextMenuPatchCallback = (children, { user }: { user?: { id: string } }) => {
-    if (!user?.id) return;
-    const snap = manager.getSnapshot();
-    const isRemoteLive = snap.remoteStreams.some(s => s.participantId === user.id);
-    if (!isRemoteLive) return;
-
-    children.push(
-        <Menu.MenuSeparator />,
-        <Menu.MenuItem
-            id="custom-stream-watch"
-            label="Assistir CustomStream"
-            icon={ScreenshareIcon}
-            leadingAccessory={{ type: "icon", icon: ScreenshareIcon }}
-            action={() => watchUser(user.id)}
-        />
-    );
-};
-
-let stageContainer: HTMLDivElement | null = null;
-let stageReactRoot: { render: (node: React.ReactNode) => void; unmount: () => void } | null = null;
+let modalContainer: HTMLDivElement | null = null;
+let modalReactRoot: { render: (node: React.ReactNode) => void; unmount: () => void } | null = null;
 let unsubManager: (() => void) | null = null;
 
-function mountStage() {
-    if (stageContainer) return;
+function mountModalRoot() {
+    if (modalContainer) return;
 
-    stageContainer = document.createElement("div");
-    stageContainer.id = "vencord-custom-stream-stage";
-    document.body.appendChild(stageContainer);
+    modalContainer = document.createElement("div");
+    modalContainer.id = "vencord-custom-stream-modal";
+    document.body.appendChild(modalContainer);
 
     const createRootFn = (ReactDOM as any)?.createRoot ?? findByProps("createRoot")?.createRoot;
     if (typeof createRootFn === "function") {
-        stageReactRoot = createRootFn(stageContainer);
-        stageReactRoot!.render(React.createElement(StageRoot));
+        modalReactRoot = createRootFn(modalContainer);
+        modalReactRoot!.render(React.createElement(ModalRootContainer));
     } else if (typeof (ReactDOM as any)?.render === "function") {
-        (ReactDOM as any).render(React.createElement(StageRoot), stageContainer);
+        (ReactDOM as any).render(React.createElement(ModalRootContainer), modalContainer);
     }
 }
 
-function unmountStage() {
-    if (stageReactRoot) {
+function unmountModalRoot() {
+    if (modalReactRoot) {
         try {
-            stageReactRoot.unmount();
+            modalReactRoot.unmount();
         } catch {
-            // Ignora erro ao desmontar
+            // Ignora
         }
-        stageReactRoot = null;
-    } else if (stageContainer && typeof (ReactDOM as any)?.unmountComponentAtNode === "function") {
-        (ReactDOM as any).unmountComponentAtNode(stageContainer);
+        modalReactRoot = null;
+    } else if (modalContainer && typeof (ReactDOM as any)?.unmountComponentAtNode === "function") {
+        (ReactDOM as any).unmountComponentAtNode(modalContainer);
     }
 
-    if (stageContainer) {
-        stageContainer.remove();
-        stageContainer = null;
+    if (modalContainer) {
+        modalContainer.remove();
+        modalContainer = null;
     }
 }
 
 export default definePlugin({
     name: "CustomStream",
-    description: "Compartilhamento de tela integrado à interface do Discord via LiveKit próprio.",
+    description: "Compartilhamento de tela nativo integrado aos cards de vídeo do Discord via LiveKit próprio.",
     authors: [{ name: "Você", id: 0n }],
     settings,
 
@@ -496,10 +414,6 @@ export default definePlugin({
         },
     ],
 
-    contextMenus: {
-        "user-context": userContextPatch,
-    },
-
     PanelWrapper({ VencordOriginal, ...props }: { VencordOriginal: React.ComponentType<any>; [key: string]: any }) {
         return (
             <>
@@ -518,8 +432,8 @@ export default definePlugin({
                 <VoiceLiveBadge
                     manager={manager}
                     userId={userId}
-                    onWatchUser={watchUser}
-                    onOpenSelfPreview={openSelfPreview}
+                    onWatchUser={() => focusVoiceChannel()}
+                    onOpenSelfPreview={() => focusVoiceChannel()}
                 />
             );
         },
@@ -527,37 +441,30 @@ export default definePlugin({
     ),
 
     start() {
-        logger.info("CustomStream (integração nativa) iniciado.");
+        logger.info("CustomStream (NativeVideoBridge) iniciado.");
 
+        installNativeVideoBridge(manager);
+
+        let lastLiveSignature = "";
         unsubManager = manager.subscribe(snap => {
-            const currentIds = new Set(snap.remoteStreams.map(s => s.participantId));
+            syncRemoteAudioElements(snap.remoteStreams);
 
-            // Se o streamer que estávamos assistindo parou, fecha o viewer
-            if (uiState.watchingUserId && !currentIds.has(uiState.watchingUserId)) {
-                uiState.watchingUserId = null;
-                emitUi();
+            const sig = [
+                snap.isSharing ? "self" : "",
+                ...snap.remoteStreams.filter(r => r.videoTrack).map(r => r.participantId).sort(),
+            ].join(",");
+
+            if (sig !== lastLiveSignature) {
+                lastLiveSignature = sig;
+                notifyNativeBridgeChanged();
             }
-
-            // Opcional: abrir automaticamente quando um amigo novo iniciar transmissão
-            if (settings.store.autoWatchIncoming && !uiState.watchingUserId) {
-                for (const id of currentIds) {
-                    if (!lastKnownRemoteIds.has(id)) {
-                        uiState.watchingUserId = id;
-                        emitUi();
-                        break;
-                    }
-                }
-            }
-
-            lastKnownRemoteIds = currentIds;
         });
 
-        mountStage();
+        mountModalRoot();
         syncChannelState();
 
         FluxDispatcher.subscribe("VOICE_STATE_UPDATES", syncChannelState);
         FluxDispatcher.subscribe("VOICE_CHANNEL_SELECT", syncChannelState);
-        FluxDispatcher.subscribe("CHANNEL_SELECT", syncChannelState);
 
         document.addEventListener("click", handleDocumentClickCapture, true);
         window.addEventListener("keydown", handleKeyDown);
@@ -571,12 +478,12 @@ export default definePlugin({
 
         FluxDispatcher.unsubscribe("VOICE_STATE_UPDATES", syncChannelState);
         FluxDispatcher.unsubscribe("VOICE_CHANNEL_SELECT", syncChannelState);
-        FluxDispatcher.unsubscribe("CHANNEL_SELECT", syncChannelState);
 
         unsubManager?.();
         unsubManager = null;
 
+        uninstallNativeVideoBridge();
         void manager.disconnect();
-        unmountStage();
+        unmountModalRoot();
     },
 });
