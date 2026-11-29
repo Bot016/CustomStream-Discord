@@ -355,6 +355,9 @@ export function StreamOverlay({
                             <div className="cs-stats-pill">
                                 {stats.width}x{stats.height} · {stats.fps} fps · {(stats.bitrateKbps / 1000).toFixed(1)} Mbps ·{" "}
                                 {stats.codec}
+                                {stats.encoder ? ` (${stats.encoder})` : ""}
+                                {stats.limitReason && stats.limitReason !== "none" ? ` · limit:${stats.limitReason}` : ""}
+                                {stats.transport ? ` · ${stats.transport}` : ""}
                             </div>
                         )}
 
@@ -459,7 +462,8 @@ export function StreamOverlay({
                                 disabled={state.isSharing}
                                 title="Codec"
                             >
-                                <option value="h264">H.264</option>
+                                <option value="vp8">VP8 (Mais leve no Linux)</option>
+                                <option value="h264">H.264 (GPU Windows/Mac)</option>
                                 <option value="vp9">VP9</option>
                                 <option value="av1">AV1</option>
                             </select>

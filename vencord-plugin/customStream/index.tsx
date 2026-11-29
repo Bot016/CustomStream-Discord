@@ -75,7 +75,8 @@ export const settings = definePluginSettings({
         type: OptionType.SELECT,
         description: "Codec de vídeo preferido",
         options: [
-            { label: "H.264 (Melhor compatibilidade/GPU)", value: "h264", default: true },
+            { label: "VP8 (Mais rápido/estável no Linux)", value: "vp8", default: true },
+            { label: "H.264 (Melhor GPU no Windows/Mac)", value: "h264" },
             { label: "VP9", value: "vp9" },
             { label: "AV1", value: "av1" },
         ],

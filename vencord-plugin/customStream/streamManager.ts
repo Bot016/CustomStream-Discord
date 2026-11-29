@@ -46,6 +46,9 @@ export interface StreamStats {
     fps: number;
     bitrateKbps: number;
     codec: string;
+    encoder?: string;
+    limitReason?: string;
+    transport?: string;
 }
 
 export interface StreamStateSnapshot {
@@ -239,19 +242,41 @@ export class CustomStreamManager {
         };
 
         try {
+            const maxBitrateBps = Math.round(options.bitrateMbps * 1_000_000);
             const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
                 name: "custom-screen-video",
                 source: Track.Source.ScreenShare,
                 simulcast: false,
                 videoCodec: options.codec,
                 videoEncoding: {
-                    maxBitrate: Math.round(options.bitrateMbps * 1_000_000),
+                    maxBitrate: maxBitrateBps,
                     maxFramerate: options.fps,
+                    priority: "high",
                 },
-                degradationPreference:
-                    options.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution",
+                // Evita que o WebRTC derrube a resolução para 480x270 durante o ramp-up de banda
+                degradationPreference: "maintain-resolution",
             });
             this.localPublications.push(videoPub);
+
+            // Reforça parâmetros direto no RTCRtpSender (trava scaleResolutionDownBy = 1 e bitrate alto)
+            const sender = (videoPub.track as any)?.sender as RTCRtpSender | undefined;
+            if (sender && typeof sender.getParameters === "function") {
+                try {
+                    const params = sender.getParameters();
+                    if (!params.encodings || params.encodings.length === 0) {
+                        params.encodings = [{}];
+                    }
+                    params.encodings[0].maxBitrate = maxBitrateBps;
+                    params.encodings[0].maxFramerate = options.fps;
+                    params.encodings[0].scaleResolutionDownBy = 1;
+                    params.encodings[0].priority = "high";
+                    (params.encodings[0] as any).networkPriority = "high";
+                    params.degradationPreference = "maintain-resolution";
+                    await sender.setParameters(params);
+                } catch {
+                    // Alguns navegadores restringem parte dos campos; o publishTrack já aplicou o principal
+                }
+            }
 
             if (audioTrack) {
                 const audioPub = await this.room.localParticipant.publishTrack(audioTrack, {
@@ -381,11 +406,22 @@ export class CustomStreamManager {
             let bytes = 0;
             let timestamp = 0;
             let codecId = "";
+            let encoder = "";
+            let limitReason = "";
+            let transport = "";
             const codecs = new Map<string, string>();
+            const localCandidates = new Map<string, any>();
+            let selectedPairLocalId = "";
 
             report.forEach((stat: any) => {
                 if (stat.type === "codec" && stat.mimeType) {
                     codecs.set(stat.id, stat.mimeType.replace("video/", ""));
+                }
+                if (stat.type === "local-candidate") {
+                    localCandidates.set(stat.id, stat);
+                }
+                if (stat.type === "candidate-pair" && (stat.nominated || stat.state === "succeeded")) {
+                    if (stat.localCandidateId) selectedPairLocalId = stat.localCandidateId;
                 }
                 if (
                     (remoteTrack && stat.type === "inbound-rtp" && stat.kind === "video") ||
@@ -397,8 +433,19 @@ export class CustomStreamManager {
                     bytes = remoteTrack ? stat.bytesReceived || 0 : stat.bytesSent || 0;
                     timestamp = stat.timestamp || Date.now();
                     codecId = stat.codecId || "";
+                    if (!remoteTrack) {
+                        encoder = stat.encoderImplementation || "";
+                        limitReason = stat.qualityLimitationReason || "";
+                    }
                 }
             });
+
+            if (selectedPairLocalId) {
+                const cand = localCandidates.get(selectedPairLocalId);
+                if (cand?.protocol) {
+                    transport = `${String(cand.protocol).toUpperCase()}${cand.candidateType ? "/" + cand.candidateType : ""}`;
+                }
+            }
 
             let bitrateKbps = 0;
             if (prevBytesRef.timestamp > 0 && timestamp > prevBytesRef.timestamp && bytes >= prevBytesRef.bytes) {
@@ -416,6 +463,9 @@ export class CustomStreamManager {
                 fps,
                 bitrateKbps,
                 codec: codecs.get(codecId) || "—",
+                encoder: encoder || undefined,
+                limitReason: limitReason || undefined,
+                transport: transport || undefined,
             };
         } catch {
             return null;
