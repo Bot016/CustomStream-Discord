@@ -1,6 +1,7 @@
 /*
- * CustomStream - Renderiza a transmissão diretamente DENTRO do tile (quadradinho)
- * do usuário que está transmitindo na grade da call do Discord.
+ * CustomStream - Renderiza a transmissão diretamente no usuário na call:
+ * - Em canais de voz de servidor (tiles grandes): vídeo ao vivo dentro do quadradinho do usuário.
+ * - Em chamadas de DM (bolinhas/avatares): anel vermelho + selo "AO VIVO" clicável direto na bolinha.
  */
 
 import { React, ReactDOM, UserStore } from "@webpack/common";
@@ -16,6 +17,11 @@ export interface UserTileStreamsProps {
     onWatchUser: (userId: string) => void;
     onExpandSelf: () => void;
     onStopSharing: () => void;
+}
+
+interface MatchedUserTarget {
+    el: HTMLElement;
+    isCompactAvatar: boolean;
 }
 
 const SNOWFLAKE_RE = /^\d{17,20}$/;
@@ -59,35 +65,54 @@ function extractUserIdFromDom(el: HTMLElement): string | null {
     return null;
 }
 
-function findUserTilesInCall(): Map<string, HTMLElement> {
-    const map = new Map<string, HTMLElement>();
+function findUserTargetsInCall(): Map<string, MatchedUserTarget> {
+    const map = new Map<string, MatchedUserTarget>();
     const callContainer = document.querySelector('[class*="callContainer_"]') as HTMLElement | null;
     if (!callContainer) return map;
 
-    const candidates = Array.from(
+    // 1. Tenta tiles grandes (canais de voz de servidor)
+    const tileCandidates = Array.from(
         callContainer.querySelectorAll('[class*="tile_"], [class*="tileContainer_"]')
     ) as HTMLElement[];
 
-    for (const el of candidates) {
-        if (el.closest(".cs-stage, .cs-tile-overlay")) continue;
+    for (const el of tileCandidates) {
+        if (el.closest(".cs-stage, .cs-tile-overlay, .cs-avatar-live-ring")) continue;
         const rect = el.getBoundingClientRect();
-        if (rect.width < 110 || rect.height < 75) continue;
+        if (rect.width < 140 || rect.height < 100) continue;
 
         const userId = extractUserIdFromFiber(el) || extractUserIdFromDom(el);
         if (!userId) continue;
 
-        // Prefere o container de tile mais interno que ainda tem tamanho real de card
         const existing = map.get(userId);
-        if (!existing || existing.contains(el)) {
-            map.set(userId, el);
+        if (!existing || existing.el.contains(el)) {
+            map.set(userId, { el, isCompactAvatar: false });
         }
+    }
+
+    // 2. Fallback para bolinhas/avatares em chamadas de DM
+    const avatarCandidates = Array.from(
+        callContainer.querySelectorAll('[class*="callAvatarWrapper_"], [class*="voiceCallWrapper_"], [class*="avatarWrapper_"]')
+    ) as HTMLElement[];
+
+    for (const el of avatarCandidates) {
+        if (el.closest(".cs-stage, .cs-tile-overlay, .cs-avatar-live-ring")) continue;
+        // Ignora o avatar pequeno do cabeçalho no topo (top < 50px relativo ao callContainer)
+        const callRect = callContainer.getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
+        if (rect.top - callRect.top < 44) continue;
+        if (rect.width < 48 || rect.height < 48) continue;
+
+        const userId = extractUserIdFromFiber(el) || extractUserIdFromDom(el);
+        if (!userId || map.has(userId)) continue;
+
+        map.set(userId, { el, isCompactAvatar: true });
     }
 
     return map;
 }
 
 interface SingleTileCardProps {
-    container: HTMLElement;
+    target: MatchedUserTarget;
     displayName: string;
     isSelf: boolean;
     isActivelyWatching: boolean;
@@ -98,7 +123,7 @@ interface SingleTileCardProps {
 }
 
 function SingleTileCard({
-    container,
+    target,
     displayName,
     isSelf,
     isActivelyWatching,
@@ -108,8 +133,8 @@ function SingleTileCard({
     onStopSharing,
 }: SingleTileCardProps) {
     const videoRef = React.useRef<HTMLVideoElement | null>(null);
+    const { el: container, isCompactAvatar } = target;
 
-    // Garante position: relative no tile nativo do Discord para o overlay encaixar exatamente nele
     React.useEffect(() => {
         const computed = window.getComputedStyle(container);
         if (computed.position === "static") {
@@ -118,6 +143,7 @@ function SingleTileCard({
     }, [container]);
 
     React.useEffect(() => {
+        if (isCompactAvatar) return;
         const videoEl = videoRef.current;
         if (!videoEl) return;
 
@@ -134,8 +160,26 @@ function SingleTileCard({
                 videoEl.srcObject = null;
             };
         }
-    }, [remoteStream?.videoTrack, isSelf, localVideoTrack]);
+    }, [isCompactAvatar, remoteStream?.videoTrack, isSelf, localVideoTrack]);
 
+    // Modo bolinha (chamada de DM): anel vermelho + selo "AO VIVO" clicável direto no avatar
+    if (isCompactAvatar) {
+        const ring = (
+            <div
+                className="cs-avatar-live-ring"
+                title={isSelf ? "Você está ao vivo (clique para abrir prévia)" : `Assistir transmissão de ${displayName}`}
+                onClick={e => {
+                    e.stopPropagation();
+                    onWatch();
+                }}
+            >
+                <span className="cs-avatar-live-tag">AO VIVO</span>
+            </div>
+        );
+        return ReactDOM.createPortal(ring, container);
+    }
+
+    // Modo tile grande (canal de voz de servidor): vídeo ao vivo dentro do quadradinho do usuário
     const card = (
         <div
             className="cs-tile-overlay"
@@ -199,7 +243,7 @@ export function UserTileStreams({
     onStopSharing,
 }: UserTileStreamsProps) {
     const [state, setState] = React.useState<StreamStateSnapshot>(() => manager.getSnapshot());
-    const [tiles, setTiles] = React.useState<Map<string, HTMLElement>>(() => new Map());
+    const [targets, setTargets] = React.useState<Map<string, MatchedUserTarget>>(() => new Map());
 
     React.useEffect(() => manager.subscribe(setState), [manager]);
 
@@ -207,16 +251,14 @@ export function UserTileStreams({
     const hasAnyStream = state.isSharing || state.remoteStreams.length > 0;
     const isFocusOpen = Boolean(watchingUserId || showSelfPreview);
 
-    // Procura os tiles dos usuários na grade da call sempre que houver stream ativa
     React.useEffect(() => {
         if (!isViewingVoiceChannel || !hasAnyStream || isFocusOpen) {
-            setTiles(new Map());
+            setTargets(new Map());
             return;
         }
 
         const scan = () => {
-            const found = findUserTilesInCall();
-            setTiles(found);
+            setTargets(findUserTargetsInCall());
         };
 
         scan();
@@ -240,12 +282,12 @@ export function UserTileStreams({
     const items: React.ReactNode[] = [];
 
     if (state.isSharing && selfId && state.localVideoTrack) {
-        const selfTile = tiles.get(selfId);
-        if (selfTile) {
+        const selfTarget = targets.get(selfId);
+        if (selfTarget) {
             items.push(
                 <SingleTileCard
                     key={`self-${selfId}`}
-                    container={selfTile}
+                    target={selfTarget}
                     displayName={selfName}
                     isSelf
                     isActivelyWatching={false}
@@ -259,12 +301,12 @@ export function UserTileStreams({
     }
 
     for (const remote of state.remoteStreams) {
-        const tile = tiles.get(remote.participantId);
-        if (!tile) continue;
+        const target = targets.get(remote.participantId);
+        if (!target) continue;
         items.push(
             <SingleTileCard
                 key={`remote-${remote.participantId}`}
-                container={tile}
+                target={target}
                 displayName={remote.displayName}
                 isSelf={false}
                 isActivelyWatching={watchingUserId === remote.participantId}

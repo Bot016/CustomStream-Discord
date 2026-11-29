@@ -170,6 +170,25 @@ export function StreamStage({
 
     const isEmbedded = Boolean(callContainer && isViewingVoiceChannel);
 
+    // Em chamadas de DM, o callContainer começa pequeno (~240px).
+    // Expande suavemente enquanto o vídeo está em foco (igual ao Discord nativo) e restaura ao fechar.
+    React.useEffect(() => {
+        if (!isEmbedded || !shouldRender || !callContainer) return;
+
+        const rect = callContainer.getBoundingClientRect();
+        if (rect.height >= 440) return;
+
+        const prevMinHeight = callContainer.style.minHeight;
+        const prevHeight = callContainer.style.height;
+        callContainer.style.minHeight = "58vh";
+        callContainer.style.height = "58vh";
+
+        return () => {
+            callContainer.style.minHeight = prevMinHeight;
+            callContainer.style.height = prevHeight;
+        };
+    }, [isEmbedded, shouldRender, callContainer]);
+
     const playerNode = (
         <div
             ref={wrapRef}

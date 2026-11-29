@@ -253,6 +253,39 @@
     font-weight: 600;
 }
 
+/* ===== Anel "AO VIVO" direto na bolinha do usuário (chamada de DM) ===== */
+.cs-avatar-live-ring {
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    border: 3px solid #f23f43;
+    box-shadow: 0 0 12px rgba(242, 63, 67, 0.55);
+    z-index: 20;
+    cursor: pointer;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.cs-avatar-live-ring:hover {
+    transform: scale(1.04);
+    box-shadow: 0 0 18px rgba(242, 63, 67, 0.85);
+}
+
+.cs-avatar-live-tag {
+    transform: translateY(8px);
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #da373c;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+    white-space: nowrap;
+}
+
 /* ===== Player embutido dentro da área da call do Discord ===== */
 .cs-stage {
     background: #000000;
@@ -266,10 +299,13 @@
     color: #f2f3f5;
 }
 
-/* Embutido dentro do callContainer do Discord, deixando a barra de controles inferior visível */
+/* Embutido dentro do callContainer do Discord, respeitando o topo (header) e a barra inferior */
 .cs-stage-embedded {
     position: absolute;
-    inset: 12px 12px 84px 12px;
+    top: 54px;
+    left: 16px;
+    right: 16px;
+    bottom: 84px;
     z-index: 25;
     border-radius: 12px;
 }
