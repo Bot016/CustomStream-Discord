@@ -1,0 +1,156 @@
+/*
+ * CustomStream - Componentes nativos integrados ao Discord:
+ * 1. VoicePanelBar: barra compacta acima do AccountPanel (canto inferior esquerdo)
+ * 2. VoiceLiveBadge: selo "AO VIVO" ao lado do usuário na lista do canal de voz
+ */
+
+import { React, UserStore } from "@webpack/common";
+import { ConnectionState } from "livekit-client";
+
+import type { CustomStreamManager, StreamStateSnapshot } from "./streamManager";
+
+export interface VoicePanelBarProps {
+    manager: CustomStreamManager;
+    voiceChannelId: string | null;
+    watchingUserId: string | null;
+    onOpenGoLiveModal: () => void;
+    onWatchUser: (userId: string) => void;
+    onStopSharing: () => void;
+    onReconnect: () => void;
+}
+
+export function VoicePanelBar({
+    manager,
+    voiceChannelId,
+    watchingUserId,
+    onOpenGoLiveModal,
+    onWatchUser,
+    onStopSharing,
+    onReconnect,
+}: VoicePanelBarProps) {
+    const [state, setState] = React.useState<StreamStateSnapshot>(() => manager.getSnapshot());
+
+    React.useEffect(() => manager.subscribe(setState), [manager]);
+
+    if (!voiceChannelId) return null;
+
+    const isConnected = state.connectionState === ConnectionState.Connected;
+    const isConnecting = state.connectionState === ConnectionState.Connecting;
+    const hasActivity = state.isSharing || state.remoteStreams.length > 0 || Boolean(state.error);
+
+    // Quando não há ninguém transmitindo e está conectado normalmente, fica super discreto (1 linha compacta)
+    return (
+        <div className={`cs-panel-bar ${state.isSharing ? "cs-panel-live" : ""}`}>
+            <div className="cs-panel-top">
+                <div className="cs-panel-info">
+                    <span
+                        className={`cs-dot ${
+                            state.isSharing
+                                ? "cs-dot-live"
+                                : isConnected
+                                ? "cs-dot-ok"
+                                : isConnecting
+                                ? "cs-dot-warn"
+                                : "cs-dot-off"
+                        }`}
+                    />
+                    <span className="cs-panel-label">
+                        {state.isSharing
+                            ? "Transmitindo Tela"
+                            : state.remoteStreams.length > 0
+                            ? `${state.remoteStreams.length} ao vivo na call`
+                            : isConnected
+                            ? "CustomStream pronto"
+                            : isConnecting
+                            ? "Conectando sala..."
+                            : "CustomStream offline"}
+                    </span>
+                </div>
+
+                <div className="cs-panel-btns">
+                    {!isConnected && !isConnecting && (
+                        <button className="cs-mini-btn" onClick={onReconnect} title="Reconectar na sala">
+                            ↻
+                        </button>
+                    )}
+                    {state.isSharing ? (
+                        <button
+                            className="cs-mini-btn cs-mini-danger"
+                            onClick={onStopSharing}
+                            title="Parar transmissão"
+                        >
+                            Parar
+                        </button>
+                    ) : (
+                        <button
+                            className="cs-mini-btn cs-mini-primary"
+                            onClick={onOpenGoLiveModal}
+                            title="Transmitir tela (CustomStream)"
+                        >
+                            Transmitir
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            {state.error && <div className="cs-panel-error">{state.error}</div>}
+
+            {hasActivity && state.remoteStreams.length > 0 && (
+                <div className="cs-panel-streams">
+                    {state.remoteStreams.map(s => {
+                        const isWatching = watchingUserId === s.participantId;
+                        return (
+                            <button
+                                key={s.participantId}
+                                className={`cs-panel-stream-chip ${isWatching ? "cs-chip-active" : ""}`}
+                                onClick={() => onWatchUser(s.participantId)}
+                                title={`Assistir ${s.displayName}`}
+                            >
+                                <span className="cs-live-pill">AO VIVO</span>
+                                <span className="cs-chip-name">{s.displayName}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+export interface VoiceLiveBadgeProps {
+    manager: CustomStreamManager;
+    userId: string;
+    onWatchUser: (userId: string) => void;
+    onOpenSelfPreview: () => void;
+}
+
+export function VoiceLiveBadge({ manager, userId, onWatchUser, onOpenSelfPreview }: VoiceLiveBadgeProps) {
+    const [state, setState] = React.useState<StreamStateSnapshot>(() => manager.getSnapshot());
+
+    React.useEffect(() => manager.subscribe(setState), [manager]);
+
+    const currentUserId = UserStore.getCurrentUser()?.id;
+    const isSelfLive = state.isSharing && currentUserId === userId;
+    const isRemoteLive = state.remoteStreams.some(s => s.participantId === userId);
+
+    if (!isSelfLive && !isRemoteLive) return null;
+
+    return (
+        <span
+            className="cs-voice-live-badge"
+            role="button"
+            title={isSelfLive ? "Você está transmitindo (clique para ver prévia)" : "Assistir transmissão CustomStream"}
+            onClick={e => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (isSelfLive) {
+                    onOpenSelfPreview();
+                } else {
+                    onWatchUser(userId);
+                }
+            }}
+        >
+            AO VIVO
+        </span>
+    );
+}

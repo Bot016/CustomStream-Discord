@@ -1,178 +1,303 @@
-.cs-root {
-    font-family: var(--font-primary, "gg sans", system-ui, sans-serif);
-    color: #f2f3f5;
-    z-index: 9999;
+/* CustomStream - Estilos integrados à interface nativa do Discord */
+
+/* ===== Barra compacta acima do AccountPanel (canto inferior esquerdo) ===== */
+.cs-panel-bar {
+    background: var(--background-secondary-alt, #232428);
+    border-bottom: 1px solid var(--background-modifier-accent, rgba(255, 255, 255, 0.06));
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: var(--text-normal, #f2f3f5);
+    font-size: 12px;
 }
 
-.cs-fab {
-    position: fixed;
-    right: 18px;
-    bottom: 18px;
-    z-index: 9999;
-    display: inline-flex;
+.cs-panel-live {
+    border-left: 3px solid #f23f43;
+}
+
+.cs-panel-top {
+    display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 14px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 999px;
-    background: #1e1f22;
-    color: #f2f3f5;
-    font-size: 13px;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.cs-panel-info {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.cs-panel-label {
     font-weight: 600;
-    cursor: pointer;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-    transition: transform 0.15s ease, background 0.15s ease;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.cs-fab:hover {
-    background: #2b2d31;
-    transform: translateY(-1px);
-}
-
-.cs-fab-dot {
+.cs-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #80848e;
+    flex-shrink: 0;
 }
 
-.cs-fab-connected .cs-fab-dot {
+.cs-dot-ok {
     background: #23a55a;
 }
 
-.cs-fab-live .cs-fab-dot {
+.cs-dot-live {
     background: #f23f43;
     box-shadow: 0 0 8px #f23f43;
 }
 
-.cs-fab-badge {
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: #5865f2;
-    font-size: 11px;
+.cs-dot-warn {
+    background: #f0b232;
 }
 
-.cs-window {
-    position: fixed;
-    z-index: 10000;
-    width: 760px;
-    max-width: calc(100vw - 32px);
-    background: #1e1f22;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 12px;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
-    overflow: hidden;
+.cs-dot-off {
+    background: #80848e;
+}
+
+.cs-panel-btns {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.cs-mini-btn {
+    border: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    color: #fff;
+    background: #4e5058;
+}
+
+.cs-mini-btn:hover {
+    filter: brightness(1.12);
+}
+
+.cs-mini-primary {
+    background: #5865f2;
+}
+
+.cs-mini-danger {
+    background: #da373c;
+}
+
+.cs-panel-error {
+    color: #ff9c9e;
+    font-size: 11px;
+    line-height: 1.3;
+    word-break: break-word;
+}
+
+.cs-panel-streams {
     display: flex;
     flex-direction: column;
-    resize: both;
-    min-width: 480px;
-    min-height: 360px;
+    gap: 4px;
 }
 
-.cs-header {
+.cs-panel-stream-chip {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 10px 14px;
-    background: #111214;
-    cursor: move;
-    user-select: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.cs-title {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 14px;
-}
-
-.cs-status {
-    font-size: 12px;
-    color: #949ba4;
-}
-
-.cs-header-actions {
-    display: flex;
     gap: 6px;
-}
-
-.cs-error {
-    padding: 8px 12px;
-    background: rgba(242, 63, 67, 0.18);
-    border-bottom: 1px solid rgba(242, 63, 67, 0.35);
-    color: #ff9c9e;
-    font-size: 12px;
-}
-
-.cs-tabs {
-    display: flex;
-    gap: 6px;
-    padding: 8px 12px;
-    background: #18191c;
-    overflow-x: auto;
-}
-
-.cs-tab {
-    padding: 5px 10px;
+    width: 100%;
+    padding: 4px 6px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 6px;
-    border: none;
-    background: #2b2d31;
-    color: #dbdee1;
-    font-size: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    color: #f2f3f5;
     cursor: pointer;
+    font-size: 12px;
+    text-align: left;
+}
+
+.cs-panel-stream-chip:hover,
+.cs-chip-active {
+    background: rgba(88, 101, 242, 0.25);
+    border-color: #5865f2;
+}
+
+.cs-chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.cs-tab-active {
-    background: #5865f2;
-    color: #ffffff;
-}
-
-.cs-video-wrap {
-    position: relative;
-    flex: 1;
-    min-height: 260px;
-    background: #000000;
-    display: flex;
+/* ===== Selo "AO VIVO" ao lado do usuário na lista do canal de voz ===== */
+.cs-voice-live-badge,
+.cs-live-pill {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: #da373c;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    line-height: 14px;
+    flex-shrink: 0;
 }
 
-.cs-video {
+.cs-voice-live-badge {
+    margin-left: 6px;
+    cursor: pointer;
+    vertical-align: middle;
+}
+
+.cs-voice-live-badge:hover {
+    background: #f23f43;
+}
+
+/* ===== Player embutido dentro da área da call do Discord ===== */
+.cs-stage {
+    background: #000000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #f2f3f5;
+}
+
+/* Embutido dentro do callContainer do Discord, deixando a barra de controles inferior visível */
+.cs-stage-embedded {
+    position: absolute;
+    inset: 12px 12px 84px 12px;
+    z-index: 25;
+    border-radius: 12px;
+}
+
+/* Mini-player estilo Discord PiP quando você muda para um canal de texto */
+.cs-stage-mini {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    width: 360px;
+    aspect-ratio: 16 / 9;
+    z-index: 9998;
+    border-radius: 10px;
+}
+
+.cs-stage:fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border: none;
+}
+
+.cs-stage-video {
     width: 100%;
     height: 100%;
-    max-height: 70vh;
     object-fit: contain;
     background: #000;
 }
 
-.cs-video-wrap:fullscreen .cs-video {
-    max-height: 100vh;
+.cs-stage-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: linear-gradient(rgba(0, 0, 0, 0.78), transparent);
+    z-index: 2;
+    opacity: 0;
+    transition: opacity 0.18s ease;
 }
 
-.cs-empty {
-    position: absolute;
-    color: #949ba4;
+.cs-stage:hover .cs-stage-topbar,
+.cs-stage:hover .cs-stage-controls {
+    opacity: 1;
+}
+
+.cs-stage-user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cs-stage-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.cs-stage-name {
     font-size: 13px;
-    text-align: center;
-    padding: 0 24px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cs-stage-tag {
+    font-size: 11px;
+    color: #b5bac1;
+}
+
+.cs-stage-switcher {
+    display: flex;
+    gap: 6px;
+}
+
+.cs-stage-tab {
+    border: none;
+    border-radius: 6px;
+    padding: 4px 10px;
+    background: rgba(30, 31, 34, 0.85);
+    color: #dbdee1;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.cs-stage-tab-active {
+    background: #5865f2;
+    color: #fff;
+}
+
+.cs-stage-top-actions {
+    display: flex;
+    gap: 6px;
 }
 
 .cs-stats-pill {
     position: absolute;
-    top: 10px;
-    left: 10px;
+    bottom: 48px;
+    left: 12px;
     padding: 4px 8px;
     border-radius: 6px;
-    background: rgba(0, 0, 0, 0.65);
+    background: rgba(0, 0, 0, 0.68);
     color: #e3e5e8;
     font-size: 11px;
     font-family: var(--font-code, monospace);
     pointer-events: none;
+    z-index: 2;
 }
 
-.cs-video-controls {
+.cs-stage-mini .cs-stats-pill {
+    display: none;
+}
+
+.cs-stage-controls {
     position: absolute;
     left: 0;
     right: 0;
@@ -180,66 +305,144 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 12px;
-    background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
+    padding: 10px 14px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+    z-index: 2;
     opacity: 0;
     transition: opacity 0.18s ease;
 }
 
-.cs-video-wrap:hover .cs-video-controls {
-    opacity: 1;
-}
-
 .cs-volume {
-    width: 90px;
+    width: 96px;
     accent-color: #5865f2;
     cursor: pointer;
 }
 
-.cs-picker {
-    padding: 10px 12px;
-    background: #232428;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    max-height: 220px;
-    overflow-y: auto;
-}
-
-.cs-picker-header {
+/* ===== Modal Go Live (estilo nativo Discord) ===== */
+.cs-modal-backdrop {
+    position: fixed;
+    inset: 0;
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 8px;
-    font-size: 12px;
-    color: #dbdee1;
+    justify-content: center;
+    padding: 16px;
 }
 
-.cs-picker-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+.cs-modal {
+    width: 660px;
+    max-width: 95vw;
+    max-height: 88vh;
+    background: var(--modal-background, #313338);
+    color: var(--text-normal, #f2f3f5);
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.cs-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.cs-modal-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.cs-modal-subtitle {
+    margin-top: 2px;
+    font-size: 12px;
+    color: #949ba4;
+}
+
+.cs-icon-btn {
+    border: none;
+    background: transparent;
+    color: #b5bac1;
+    font-size: 16px;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 6px;
+}
+
+.cs-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+
+.cs-modal-body {
+    padding: 14px 18px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.cs-modal-tabs {
+    display: flex;
+    align-items: center;
     gap: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding-bottom: 8px;
+}
+
+.cs-modal-tab {
+    border: none;
+    background: transparent;
+    color: #b5bac1;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.cs-modal-tab-active {
+    background: rgba(88, 101, 242, 0.22);
+    color: #ffffff;
+}
+
+.cs-source-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+    max-height: 230px;
+    overflow-y: auto;
 }
 
 .cs-source-card {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     padding: 6px;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 2px solid transparent;
     background: #1e1f22;
-    color: #f2f3f5;
+    color: #dbdee1;
     cursor: pointer;
     text-align: left;
-    font-size: 11px;
+    font-size: 12px;
 }
 
 .cs-source-card:hover {
+    background: #232428;
+}
+
+.cs-source-selected {
     border-color: #5865f2;
+    background: rgba(88, 101, 242, 0.14);
 }
 
 .cs-source-card img {
     width: 100%;
-    height: 78px;
+    height: 86px;
     object-fit: cover;
     border-radius: 4px;
     background: #000;
@@ -251,24 +454,44 @@
     white-space: nowrap;
 }
 
-.cs-controls {
-    padding: 10px 12px;
-    background: #2b2d31;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+.cs-muted-note {
+    color: #949ba4;
+    font-size: 12px;
 }
 
-.cs-row {
+.cs-quality-box {
+    background: #2b2d31;
+    border-radius: 8px;
+    padding: 12px;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cs-quality-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #b5bac1;
+}
+
+.cs-quality-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.cs-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: #b5bac1;
 }
 
 .cs-select {
-    padding: 5px 8px;
+    padding: 6px 8px;
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: #1e1f22;
@@ -279,17 +502,34 @@
 .cs-check {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    color: #dbdee1;
+    gap: 6px;
+    padding: 6px 2px;
+    color: #f2f3f5;
     cursor: pointer;
 }
 
+.cs-error {
+    padding: 8px 14px;
+    background: rgba(242, 63, 67, 0.18);
+    border-bottom: 1px solid rgba(242, 63, 67, 0.35);
+    color: #ff9c9e;
+    font-size: 12px;
+}
+
+.cs-modal-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 18px;
+    background: var(--modal-footer-background, #2b2d31);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
 .cs-btn {
-    padding: 6px 12px;
+    padding: 7px 14px;
     border-radius: 6px;
     border: none;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     color: #ffffff;
@@ -309,10 +549,6 @@
     background: #5865f2;
 }
 
-.cs-btn-success {
-    background: #23a55a;
-}
-
 .cs-btn-danger {
     background: #da373c;
 }
@@ -323,11 +559,11 @@
 
 .cs-btn-ghost {
     background: transparent;
-    color: #b5bac1;
-    padding: 4px 8px;
+    color: #dbdee1;
 }
 
 .cs-btn-dark {
-    background: rgba(0, 0, 0, 0.6);
-    padding: 4px 8px;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 5px 10px;
+    font-size: 12px;
 }

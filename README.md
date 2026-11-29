@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/Bot016/CustomStream-Discord/main/in
 3. Ative **CustomStream** e clique na engrenagem (⚙️) dele:
    - **URL do servidor:** `https://stream.lorenzo.bot:8443`
    - **Senha compartilhada do grupo:** peça ao host do servidor.
-4. Entre em um canal de voz e clique no botão **Stream** no canto inferior direito (ou aperte `Ctrl + Shift + S`).
+4. Entre em um canal de voz e clique no próprio botão **"Compartilhar sua tela"** do Discord (ou no painel **CustomStream** no canto inferior esquerdo / atalho `Ctrl + Shift + S`). *(Segure `Shift + Clique` no botão do Discord caso queira abrir o compartilhamento original.)*
 
 ---
 
