@@ -40,6 +40,7 @@ export function VoicePanelBar({
     const isConnecting = state.connectionState === ConnectionState.Connecting;
     const selfId = UserStore.getCurrentUser()?.id;
     const selfViewers = selfId ? state.viewersByStreamer[selfId] || [] : [];
+    const liveRemoteStreams = state.remoteStreams.filter(s => s.hasVideo);
 
     return (
         <div className={`cs-panel-bar ${state.isSharing ? "cs-panel-live" : ""}`}>
@@ -109,9 +110,9 @@ export function VoicePanelBar({
 
             {state.error && <div className="cs-panel-error">{state.error}</div>}
 
-            {state.remoteStreams.length > 0 && (
+            {liveRemoteStreams.length > 0 && (
                 <div className="cs-panel-streams">
-                    {state.remoteStreams.map(s => {
+                    {liveRemoteStreams.map(s => {
                         const isWatching = watchingUserId === s.participantId;
                         const viewers = state.viewersByStreamer[s.participantId] || [];
                         return (

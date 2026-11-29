@@ -24,6 +24,7 @@ import {
     installNativeVideoBridge,
     NativeTilePortalHost,
     notifyNativeBridgeChanged,
+    pruneInactiveWatchers,
     resetAllWatching,
     setUserWatching,
     subscribeViewerPrefs,
@@ -315,7 +316,8 @@ function resolveDefaultCodec(): VideoCodec {
 
 function ModalRootContainer() {
     const ui = useUiState();
-    const snap = manager.getSnapshot();
+    const [snap, setSnap] = React.useState(() => manager.getSnapshot());
+    React.useEffect(() => manager.subscribe(setSnap), []);
 
     return (
         <>
@@ -498,6 +500,14 @@ export default definePlugin({
         let lastLiveSignature = "";
         unsubManager = manager.subscribe(snap => {
             syncRemoteAudioElements(snap.remoteStreams);
+
+            const activeIds = new Set<string>();
+            const selfId = UserStore.getCurrentUser()?.id;
+            if (snap.isSharing && selfId) activeIds.add(selfId);
+            for (const r of snap.remoteStreams) {
+                if (r.hasVideo) activeIds.add(r.participantId);
+            }
+            pruneInactiveWatchers(activeIds);
 
             const sig = [
                 snap.isSharing ? "self" : "",

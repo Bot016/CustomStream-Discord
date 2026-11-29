@@ -84,6 +84,17 @@ function updateViewerPref(userId: string, patch: Partial<ViewerPref>) {
     emitViewerChange();
 }
 
+export function pruneInactiveWatchers(activeUserIds: Set<string>) {
+    let changed = false;
+    for (const [uid, pref] of Array.from(viewerPrefs.entries())) {
+        if (!activeUserIds.has(uid) && pref.watching) {
+            viewerPrefs.set(uid, { ...pref, watching: false });
+            changed = true;
+        }
+    }
+    if (changed) emitViewerChange();
+}
+
 export function resetAllWatching() {
     const selfId = UserStore.getCurrentUser()?.id;
     if (activeManager) {

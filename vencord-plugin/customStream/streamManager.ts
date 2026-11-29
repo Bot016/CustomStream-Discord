@@ -324,13 +324,15 @@ export class CustomStreamManager {
         });
 
         room.on(RoomEvent.TrackUnpublished, (_pub: RemoteTrackPublication, p: RemoteParticipant) => {
-            // Se não sobrou nenhuma track de screen share, limpa espectadores desse streamer
+            // Se não sobrou nenhuma track de screen share, limpa espectadores/assinaturas desse streamer
             let hasAny = false;
             for (const pub of p.trackPublications.values()) {
                 if (pub.source === Track.Source.ScreenShare) hasAny = true;
             }
             if (!hasAny) {
                 this.watchersMap.delete(p.identity);
+                this.desiredSubscriptions.delete(p.identity);
+                this.subErrors.delete(p.identity);
             }
             refresh();
         });
@@ -656,22 +658,44 @@ export class CustomStreamManager {
     }
 
     public async stopScreenShare(): Promise<void> {
-        if (this.room) {
-            for (const pub of this.localPublications) {
-                try {
-                    if (pub.track) {
-                        await this.room.localParticipant.unpublishTrack(pub.track, true);
-                    }
-                } catch {
-                    // Ignora se já foi despublicada
+        // 1) Coleta TODAS as publicações de screen share (inclusive as que sobreviveram a reconexões)
+        const tracksToUnpublish = new Set<any>();
+        for (const pub of this.localPublications) {
+            if (pub.track) tracksToUnpublish.add(pub.track);
+        }
+        if (this.room?.localParticipant) {
+            for (const pub of this.room.localParticipant.trackPublications.values()) {
+                if (
+                    (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) &&
+                    pub.track
+                ) {
+                    tracksToUnpublish.add(pub.track);
                 }
             }
-            const selfId = this.room.localParticipant?.identity;
+            const selfId = this.room.localParticipant.identity;
             if (selfId) this.watchersMap.delete(selfId);
         }
+
+        // 2) Limpa estado local e atualiza UI imediatamente (não trava esperando rede/renegociação)
         this.localPublications = [];
         this.cleanupLocalStream();
         this.emit();
+
+        // 3) Despublica no LiveKit (com timeout de segurança para nunca travar)
+        if (this.room?.localParticipant && tracksToUnpublish.size > 0) {
+            const lp = this.room.localParticipant;
+            for (const track of tracksToUnpublish) {
+                try {
+                    await Promise.race([
+                        lp.unpublishTrack(track, true),
+                        new Promise(resolve => window.setTimeout(resolve, 2500)),
+                    ]);
+                } catch {
+                    // Ignora se já foi despublicada ou desconectada
+                }
+            }
+            this.emit();
+        }
     }
 
     private cleanupLocalStream() {
