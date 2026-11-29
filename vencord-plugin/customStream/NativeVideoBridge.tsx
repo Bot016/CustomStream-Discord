@@ -261,9 +261,20 @@ function findNativeVideoTiles(): Map<string, HTMLElement> {
             if (!userId) continue;
 
             const existing = map.get(userId);
-            // Prefere o elemento de tile mais interno que ainda ocupa o card inteiro
-            if (!existing || existing.contains(el)) {
+            if (!existing) {
                 map.set(userId, el);
+            } else if (existing.contains(el)) {
+                // Mesmo card: prefere o tile interno que preenche o card
+                const exRect = existing.getBoundingClientRect();
+                if (rect.width >= exRect.width * 0.8 && rect.height >= exRect.height * 0.8) {
+                    map.set(userId, el);
+                }
+            } else {
+                // Dois tiles diferentes pro mesmo usuário (ex: Foco grande + miniatura): escolhe o maior
+                const exRect = existing.getBoundingClientRect();
+                if (rect.width * rect.height > exRect.width * exRect.height) {
+                    map.set(userId, el);
+                }
             }
         }
     }
@@ -296,6 +307,7 @@ function NativeTileCard({
 }: NativeTileCardProps) {
     const [, forceUpdate] = React.useReducer(x => x + 1, 0);
     const [stats, setStats] = React.useState<StreamStats | null>(null);
+    const cardRef = React.useRef<HTMLDivElement | null>(null);
     const videoRef = React.useRef<HTMLVideoElement | null>(null);
     const prevBytesRef = React.useRef({ bytes: 0, timestamp: 0 });
 
@@ -316,13 +328,14 @@ function NativeTileCard({
     const pref = getViewerPref(userId);
     const isWatching = pref.watching;
 
-    // Anexa vídeo quando estiver assistindo (ou prévia borrada de fundo no botão Assistir)
+    // Reanexa o vídeo sempre que o container (Grid <-> Foco <-> PiP) ou a track mudar
     React.useEffect(() => {
         const el = videoRef.current;
         if (!el) return;
 
         if (remoteStream?.videoTrack) {
             remoteStream.videoTrack.attach(el);
+            el.play().catch(() => {});
             return () => {
                 remoteStream.videoTrack?.detach(el);
             };
@@ -330,13 +343,14 @@ function NativeTileCard({
 
         if (isSelf && localVideoTrack) {
             el.srcObject = new MediaStream([localVideoTrack]);
+            el.play().catch(() => {});
             return () => {
                 el.srcObject = null;
             };
         }
 
         el.srcObject = null;
-    }, [remoteStream?.videoTrack, isSelf, localVideoTrack]);
+    }, [container, remoteStream?.videoTrack, isSelf, localVideoTrack]);
 
     // Coleta Stats em tempo real enquanto estiver assistindo
     React.useEffect(() => {
@@ -359,7 +373,8 @@ function NativeTileCard({
 
     const handleFullscreen = (e: React.MouseEvent) => {
         e.stopPropagation();
-        const target = container;
+        const target = cardRef.current || videoRef.current;
+        if (!target) return;
         if (document.fullscreenElement) {
             document.exitFullscreen().catch(() => {});
         } else {
@@ -383,7 +398,7 @@ function NativeTileCard({
     };
 
     const card = (
-        <div className={`cs-tile-card ${isWatching ? "cs-tile-watching" : "cs-tile-preview"}`}>
+        <div ref={cardRef} className={`cs-tile-card ${isWatching ? "cs-tile-watching" : "cs-tile-preview"}`}>
             {/* Vídeo (nítido quando assistindo, ou preview sutil embaçado antes de clicar "Assistir transmissão") */}
             <video
                 ref={videoRef}
