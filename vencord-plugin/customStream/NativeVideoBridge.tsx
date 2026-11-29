@@ -9,10 +9,12 @@
  *   tela cheia, popout e PiP) 100% nativo do próprio Discord!
  */
 
+import { Logger } from "@utils/Logger";
 import { ChannelRTCStore, MediaEngineStore, React, SelectedChannelStore, UserStore } from "@webpack/common";
 
 import type { CustomStreamManager, RemoteScreenStream, StreamStateSnapshot, StreamStats } from "./streamManager";
 
+const bridgeLogger = new Logger("CustomStreamBridge");
 export const CUSTOM_STREAM_PREFIX = "customstream:";
 
 let activeManager: CustomStreamManager | null = null;
@@ -152,6 +154,8 @@ function cloneWithProto<T extends object>(obj: T, overrides: Record<string, any>
     return Object.assign(Object.create(proto), obj, overrides);
 }
 
+let loggedParticipantShape = false;
+
 function decorateParticipant(p: any, liveIds: Set<string>): any {
     if (!p || typeof p !== "object" || liveIds.size === 0) return p;
     if (p.stream) return p; // Não altera StreamParticipant real do Discord
@@ -162,6 +166,11 @@ function decorateParticipant(p: any, liveIds: Set<string>): any {
     resetCachesIfNeeded();
     const cached = participantObjCache.get(p);
     if (cached) return cached;
+
+    if (!loggedParticipantShape) {
+        loggedParticipantShape = true;
+        bridgeLogger.info("Decorating UserParticipant keys:", Object.keys(p).join(", "));
+    }
 
     let nextVoiceState = p.voiceState;
     if (nextVoiceState && typeof nextVoiceState === "object") {
@@ -209,9 +218,10 @@ function CustomVideoTile({ userId, className, style }: { userId: string; classNa
     const prevBytesRef = React.useRef({ bytes: 0, timestamp: 0 });
 
     React.useEffect(() => {
+        bridgeLogger.info("CustomVideoTile mounted for userId:", userId);
         if (!activeManager) return;
         return activeManager.subscribe(setState);
-    }, []);
+    }, [userId]);
 
     React.useEffect(() => {
         audioListeners.add(forceAudioUpdate);
@@ -351,6 +361,62 @@ let origRtcMethods: Record<string, any> | null = null;
 let origGetVideoComponent: any = null;
 let origMediaEngineGetVideoComponent: any = null;
 let patchedMediaEngine: any = null;
+let patchedVideoProto: any = null;
+let origVideoProtoMethods: Record<string, any> | null = null;
+
+function patchVideoClassPrototype(VideoComp: any) {
+    if (!VideoComp || !VideoComp.prototype || typeof VideoComp.prototype.render !== "function") return;
+    if (patchedVideoProto === VideoComp.prototype) return;
+
+    const proto = VideoComp.prototype;
+    patchedVideoProto = proto;
+    origVideoProtoMethods = {
+        render: proto.render,
+        componentDidMount: proto.componentDidMount,
+        componentDidUpdate: proto.componentDidUpdate,
+        componentWillUnmount: proto.componentWillUnmount,
+    };
+
+    const isCustom = (inst: any) =>
+        typeof inst?.props?.streamId === "string" && inst.props.streamId.startsWith(CUSTOM_STREAM_PREFIX);
+
+    proto.render = function () {
+        if (isCustom(this)) {
+            const userId = this.props.streamId.slice(CUSTOM_STREAM_PREFIX.length);
+            return React.createElement(CustomVideoTile, {
+                userId,
+                className: this.props.className,
+                style: this.props.style,
+            });
+        }
+        return origVideoProtoMethods!.render.apply(this, arguments);
+    };
+
+    if (typeof origVideoProtoMethods.componentDidMount === "function") {
+        proto.componentDidMount = function () {
+            if (isCustom(this)) return;
+            return origVideoProtoMethods!.componentDidMount.apply(this, arguments);
+        };
+    }
+
+    if (typeof origVideoProtoMethods.componentDidUpdate === "function") {
+        proto.componentDidUpdate = function (prevProps: any) {
+            const wasCustom =
+                typeof prevProps?.streamId === "string" && prevProps.streamId.startsWith(CUSTOM_STREAM_PREFIX);
+            if (isCustom(this) || wasCustom) return;
+            return origVideoProtoMethods!.componentDidUpdate.apply(this, arguments);
+        };
+    }
+
+    if (typeof origVideoProtoMethods.componentWillUnmount === "function") {
+        proto.componentWillUnmount = function () {
+            if (isCustom(this)) return;
+            return origVideoProtoMethods!.componentWillUnmount.apply(this, arguments);
+        };
+    }
+
+    bridgeLogger.info("Patched DirectVideo.prototype.render:", VideoComp.displayName || VideoComp.name || "VideoComponent");
+}
 
 export function notifyNativeBridgeChanged() {
     customVersion += 1;
@@ -441,15 +507,24 @@ export function installNativeVideoBridge(manager: CustomStreamManager) {
         };
     }
 
-    // Envolve MediaEngineStore.getVideoComponent()
+    // Envolve MediaEngineStore.getVideoComponent() e faz patch no prototype de DirectVideo
     const wrappedComp = getWrappedVideoComponent();
     origGetVideoComponent = mediaStore.getVideoComponent;
     if (typeof origGetVideoComponent === "function") {
         currentOriginalVideoComponent = origGetVideoComponent.call(mediaStore);
+        bridgeLogger.info(
+            "MediaEngineStore.getVideoComponent:",
+            typeof currentOriginalVideoComponent,
+            (currentOriginalVideoComponent as any)?.displayName || (currentOriginalVideoComponent as any)?.name || "anon",
+            "hasProtoRender:",
+            Boolean((currentOriginalVideoComponent as any)?.prototype?.render)
+        );
+        patchVideoClassPrototype(currentOriginalVideoComponent);
         mediaStore.getVideoComponent = function () {
             const origComp = origGetVideoComponent.call(this);
             if (origComp && origComp !== wrappedComp) {
                 currentOriginalVideoComponent = origComp;
+                patchVideoClassPrototype(origComp);
             }
             return wrappedComp;
         };
@@ -461,10 +536,13 @@ export function installNativeVideoBridge(manager: CustomStreamManager) {
         if (engine && typeof engine.getVideoComponent === "function") {
             patchedMediaEngine = engine;
             origMediaEngineGetVideoComponent = engine.getVideoComponent;
+            const engComp = origMediaEngineGetVideoComponent.call(engine);
+            patchVideoClassPrototype(engComp);
             engine.getVideoComponent = function () {
                 const origComp = origMediaEngineGetVideoComponent.call(this);
                 if (origComp && origComp !== wrappedComp) {
                     currentOriginalVideoComponent = origComp;
+                    patchVideoClassPrototype(origComp);
                 }
                 return wrappedComp;
             };
@@ -510,6 +588,14 @@ export function uninstallNativeVideoBridge() {
     }
     patchedMediaEngine = null;
     origMediaEngineGetVideoComponent = null;
+
+    if (patchedVideoProto && origVideoProtoMethods) {
+        for (const [k, fn] of Object.entries(origVideoProtoMethods)) {
+            if (fn) patchedVideoProto[k] = fn;
+        }
+    }
+    patchedVideoProto = null;
+    origVideoProtoMethods = null;
 
     bridgeInstalled = false;
     activeManager = null;
