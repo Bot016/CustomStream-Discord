@@ -526,7 +526,9 @@ function NativeTileCard({
             {isWatching && (
                 <>
                     {!isSelf && !remoteStream?.videoTrack && (
-                        <div className="cs-connecting-stream">Conectando vídeo...</div>
+                        <div className="cs-connecting-stream">
+                            {remoteStream?.subError || "Conectando vídeo..."}
+                        </div>
                     )}
 
                     {pref.showStats && stats && (

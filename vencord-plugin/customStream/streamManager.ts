@@ -12,6 +12,7 @@ import {
     ConnectionState,
     LocalTrackPublication,
     Participant,
+    ParticipantEvent,
     RemoteParticipant,
     RemoteTrack,
     RemoteTrackPublication,
@@ -49,6 +50,7 @@ export interface RemoteScreenStream {
     isSimulcast: boolean;
     videoTrack: RemoteTrack | null;
     audioTrack: RemoteTrack | null;
+    subError?: string;
 }
 
 export interface StreamStats {
@@ -88,6 +90,55 @@ const DATA_TOPIC_WATCH = "cs-watch";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+/**
+ * Ordena e aplica setCodecPreferences no RTCRtpTransceiver ANTES do createOffer()
+ * para garantir que o SDP Offer negocie exatamente o codec escolhido (evita o bug
+ * de singlePeerConnection/race onde AddTrack pede video/h264 mas o SDP sai em video/VP8).
+ */
+function applyTransceiverCodecPreference(room: Room, sender: RTCRtpSender, codec: VideoCodec) {
+    try {
+        const transceivers: RTCRtpTransceiver[] | undefined =
+            (room as any)?.engine?.pcManager?.publisher?.getTransceivers?.();
+        const transceiver = transceivers?.find(t => t.sender === sender);
+        if (!transceiver || typeof transceiver.setCodecPreferences !== "function") return;
+
+        const caps = RTCRtpSender.getCapabilities?.("video")?.codecs;
+        if (!caps || caps.length === 0) return;
+
+        const targetMime = `video/${String(codec).toLowerCase()}`;
+        let matching = caps.filter(c => c.mimeType.toLowerCase() === targetMime);
+        if (matching.length === 0) return;
+
+        // Para H.264, prioriza perfis universais (42e01f / 42001f / 4d001f com packetization-mode=1)
+        // suportados simultaneamente por GPU Windows/Mac e Vesktop Linux (evita High 64001f incompatível)
+        if (targetMime === "video/h264") {
+            const scoreH264 = (c: any): number => {
+                const fmtp = String(c.sdpFmtpLine || "").toLowerCase();
+                const pm = fmtp.includes("packetization-mode=1") ? 0 : 1;
+                if (fmtp.includes("profile-level-id=42e0")) return 0 + pm;
+                if (fmtp.includes("profile-level-id=4200")) return 2 + pm;
+                if (fmtp.includes("profile-level-id=4d00")) return 4 + pm;
+                return 10 + pm;
+            };
+            matching = [...matching].sort((a, b) => scoreH264(a) - scoreH264(b));
+        }
+
+        const auxMimes = new Set(["video/rtx", "video/red", "video/ulpfec", "video/flexfec-03"]);
+        const aux = caps.filter(c => auxMimes.has(c.mimeType.toLowerCase()));
+        const rest = caps.filter(c => !matching.includes(c) && !aux.includes(c));
+
+        try {
+            // Exige somente o codec escolhido + RTX/FEC neste transceiver (impede VP8 de entrar no lugar de H.264)
+            transceiver.setCodecPreferences([...matching, ...aux]);
+        } catch {
+            // Fallback: mantém todos os codecs, mas com o escolhido em primeiro lugar
+            transceiver.setCodecPreferences([...matching, ...aux, ...rest]);
+        }
+    } catch {
+        // Ignora caso o ambiente não suporte setCodecPreferences
+    }
+}
+
 export class CustomStreamManager {
     private room: Room | null = null;
     private listeners = new Set<Listener>();
@@ -100,6 +151,8 @@ export class CustomStreamManager {
     // Quais streamers remotos o usuário local escolheu assistir (para re-assinar se republicarem)
     private desiredSubscriptions = new Set<string>();
     private qualityByStreamer = new Map<string, ViewerQualityMode>();
+    private subErrors = new Map<string, string>();
+    private pendingPublishCodec: VideoCodec | null = null;
 
     public subscribe(listener: Listener): () => void {
         this.listeners.add(listener);
@@ -141,6 +194,7 @@ export class CustomStreamManager {
                         isSimulcast: trackInfoSimulcast,
                         videoTrack: videoPub?.track ?? null,
                         audioTrack: audioPub?.track ?? null,
+                        subError: this.subErrors.get(participant.identity),
                     });
                 }
             }
@@ -175,6 +229,8 @@ export class CustomStreamManager {
         this.watchersMap.clear();
         this.desiredSubscriptions.clear();
         this.qualityByStreamer.clear();
+        this.subErrors.clear();
+        this.pendingPublishCodec = null;
 
         const room = new Room({
             adaptiveStream: false,
@@ -219,6 +275,7 @@ export class CustomStreamManager {
             }
             this.watchersMap.delete(p.identity);
             this.desiredSubscriptions.delete(p.identity);
+            this.subErrors.delete(p.identity);
             if (changed) refresh();
             else refresh();
         });
@@ -251,6 +308,7 @@ export class CustomStreamManager {
         });
 
         room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            this.subErrors.delete(p.identity);
             if (pub.source === Track.Source.ScreenShare && track.kind === Track.Kind.Video) {
                 const q = this.qualityByStreamer.get(p.identity) || "high";
                 pub.setVideoQuality(q === "low" ? VideoQuality.LOW : VideoQuality.HIGH);
@@ -258,9 +316,28 @@ export class CustomStreamManager {
             refresh();
         });
 
-        room.on(RoomEvent.TrackUnsubscribed, refresh);
+        room.on(RoomEvent.TrackSubscriptionFailed, (_trackSid: string, p: RemoteParticipant, reason?: any) => {
+            const msg = reason ? String(reason) : "codec ou conexão incompatível";
+            this.subErrors.set(p.identity, `Falha ao conectar vídeo (${msg})`);
+            refresh();
+        });
+
+        room.on(RoomEvent.TrackUnsubscribed, (_track: RemoteTrack, _pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            this.subErrors.delete(p.identity);
+            refresh();
+        });
         room.on(RoomEvent.LocalTrackPublished, refresh);
         room.on(RoomEvent.LocalTrackUnpublished, refresh);
+
+        // Força o codec escolhido no RTCRtpTransceiver ANTES de createOffer() rodar
+        room.localParticipant.on(ParticipantEvent.LocalSenderCreated, (sender: RTCRtpSender, track: any) => {
+            if (track?.kind === Track.Kind.Video) {
+                const codec: VideoCodec | undefined = track?.publishOptions?.videoCodec || this.pendingPublishCodec || undefined;
+                if (codec) {
+                    applyTransceiverCodecPreference(room, sender, codec);
+                }
+            }
+        });
 
         room.on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant, _kind?: any, topic?: string) => {
             if (topic && topic !== DATA_TOPIC_WATCH) return;
@@ -290,6 +367,7 @@ export class CustomStreamManager {
         room.on(RoomEvent.Disconnected, () => {
             this.watchersMap.clear();
             this.desiredSubscriptions.clear();
+            this.subErrors.clear();
             this.cleanupLocalStream();
             this.emit();
         });
@@ -300,6 +378,7 @@ export class CustomStreamManager {
      * Também notifica quem está transmitindo para atualizar o contador de espectadores.
      */
     public setParticipantSubscribed(participantId: string, subscribed: boolean) {
+        this.subErrors.delete(participantId);
         if (subscribed) {
             this.desiredSubscriptions.add(participantId);
         } else {
@@ -442,20 +521,27 @@ export class CustomStreamManager {
 
             // CRÍTICO no livekit-client: para source === ScreenShare, lê screenShareEncoding (ignora videoEncoding).
             // backupCodec: false impede fallback silencioso em VP8.
-            const videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
-                name: "custom-screen-video",
-                source: Track.Source.ScreenShare,
-                simulcast: useSimulcast,
-                backupCodec: false,
-                videoCodec: options.codec,
-                scalabilityMode: "L1T1",
-                videoEncoding: encoding,
-                screenShareEncoding: encoding,
-                screenShareSimulcastLayers: useSimulcast
-                    ? [new VideoPreset(1280, 720, 2_000_000, 30, "medium")]
-                    : undefined,
-                degradationPreference: degradationPref,
-            });
+            // pendingPublishCodec + LocalSenderCreated aplica setCodecPreferences no transceiver antes do SDP Offer.
+            this.pendingPublishCodec = options.codec;
+            let videoPub: LocalTrackPublication;
+            try {
+                videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
+                    name: "custom-screen-video",
+                    source: Track.Source.ScreenShare,
+                    simulcast: useSimulcast,
+                    backupCodec: false,
+                    videoCodec: options.codec,
+                    scalabilityMode: "L1T1",
+                    videoEncoding: encoding,
+                    screenShareEncoding: encoding,
+                    screenShareSimulcastLayers: useSimulcast
+                        ? [new VideoPreset(1280, 720, 2_000_000, 30, "medium")]
+                        : undefined,
+                    degradationPreference: degradationPref,
+                });
+            } finally {
+                this.pendingPublishCodec = null;
+            }
             this.localPublications.push(videoPub);
 
             // Em modo single-layer (sem simulcast), reforça parâmetros direto no RTCRtpSender
@@ -575,6 +661,8 @@ export class CustomStreamManager {
         this.watchersMap.clear();
         this.desiredSubscriptions.clear();
         this.qualityByStreamer.clear();
+        this.subErrors.clear();
+        this.pendingPublishCodec = null;
         if (this.room) {
             try {
                 await this.room.disconnect();
