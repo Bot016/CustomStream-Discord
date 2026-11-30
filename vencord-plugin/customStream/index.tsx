@@ -350,6 +350,16 @@ function ModalRootContainer() {
                     }}
                     isCurrentlySharing={snap.isSharing}
                     onLoadDesktopSources={requestDesktopSources}
+                    onLoadLinuxAudioApps={async () => {
+                        try {
+                            if (Native?.listLinuxAudioApps) {
+                                return await Native.listLinuxAudioApps();
+                            }
+                        } catch (err) {
+                            logger.warn("Falha ao listar apps de áudio PipeWire:", err);
+                        }
+                        return { supported: false, apps: [] };
+                    }}
                     onStartShare={async (opts: StreamPublishOptions) => {
                         const currentVc = SelectedChannelStore.getVoiceChannelId();
                         if (!currentVc) throw new Error("Entre em um canal de voz primeiro.");
@@ -357,7 +367,17 @@ function ModalRootContainer() {
                             throw new Error("Configure a senha do grupo nas configurações do plugin CustomStream.");
                         }
                         await connectToVoiceRoom(currentVc);
-                        await manager.startScreenShare(opts);
+                        await manager.startScreenShare({
+                            ...opts,
+                            onStartLinuxAudio: Native?.startLinuxAudioCapture
+                                ? (target?: string) => Native.startLinuxAudioCapture(target)
+                                : undefined,
+                            onStopLinuxAudio: Native?.stopLinuxAudioCapture
+                                ? async () => {
+                                    await Native.stopLinuxAudioCapture();
+                                }
+                                : undefined,
+                        });
                         notifyNativeBridgeChanged();
                     }}
                     onStopShare={async () => {
@@ -552,6 +572,7 @@ export default definePlugin({
 
         uninstallNativeVideoBridge();
         void manager.disconnect();
+        void Native?.stopLinuxAudioCapture?.();
         void Native?.closeLocalBridge?.();
         unmountModalRoot();
     },

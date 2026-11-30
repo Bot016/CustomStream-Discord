@@ -9,9 +9,13 @@
  */
 
 import { desktopCapturer, IpcMainInvokeEvent } from "electron";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import http from "node:http";
 import https from "node:https";
 import tls from "node:tls";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 export interface TokenRequestPayload {
     serverUrl: string;
@@ -34,6 +38,11 @@ export interface DesktopSourceItem {
     id: string;
     name: string;
     thumbnail: string;
+}
+
+export interface LinuxAudioAppItem {
+    key: string;
+    label: string;
 }
 
 interface BridgeState {
@@ -277,6 +286,253 @@ export async function requestStreamToken(
             error: detail ? `${msg} (${detail})` : msg,
         };
     }
+}
+
+// ===== Captura de Áudio no Linux Wayland via PipeWire (pw-loopback + pw-link, sem eco do Discord!) =====
+const PW_SINK_NODE = "customstream_in";
+const PW_MIC_NODE = "customstream_mic";
+const PW_MIC_LABEL = "CustomStream_Audio";
+const PW_EXCLUDED_RE = /vesktop|discord|webrtc\s*voiceengine|speech-dispatcher|customstream/i;
+
+let linuxLoopbackProc: ChildProcess | null = null;
+let linuxRelinkTimer: ReturnType<typeof setInterval> | null = null;
+let linuxCleanupRegistered = false;
+
+interface PwDumpObject {
+    id: number;
+    type?: string;
+    info?: {
+        direction?: string;
+        props?: Record<string, any>;
+    };
+}
+
+async function readPwDump(): Promise<PwDumpObject[]> {
+    const { stdout } = await execFileAsync("pw-dump", [], {
+        timeout: 3000,
+        maxBuffer: 16 * 1024 * 1024,
+    });
+    return JSON.parse(stdout) as PwDumpObject[];
+}
+
+function getAppKey(props: Record<string, any>): string {
+    return String(props["application.name"] || props["node.name"] || "").trim();
+}
+
+function isExcludedDiscordAudio(props: Record<string, any>): boolean {
+    const combined = [
+        props["application.name"],
+        props["node.name"],
+        props["application.process.binary"],
+        props["media.name"],
+    ]
+        .filter(Boolean)
+        .join(" ");
+    return PW_EXCLUDED_RE.test(combined);
+}
+
+async function linkPipeWireAppsToVirtualSink(targetKey: string): Promise<number> {
+    const dump = await readPwDump();
+
+    const sinkNode = dump.find(
+        o => o.type === "PipeWire:Interface:Node" && o.info?.props?.["node.name"] === PW_SINK_NODE
+    );
+    if (!sinkNode) return 0;
+
+    const sinkPorts = dump.filter(
+        o =>
+            o.type === "PipeWire:Interface:Port" &&
+            o.info?.direction === "input" &&
+            o.info?.props?.["node.id"] === sinkNode.id
+    );
+    const inFL = sinkPorts.find(p => p.info?.props?.["audio.channel"] === "FL" || p.info?.props?.["port.name"] === "playback_FL");
+    const inFR = sinkPorts.find(p => p.info?.props?.["audio.channel"] === "FR" || p.info?.props?.["port.name"] === "playback_FR");
+    if (!inFL || !inFR) return 0;
+
+    const appNodes = dump.filter(o => {
+        if (o.type !== "PipeWire:Interface:Node") return false;
+        const props = o.info?.props;
+        if (!props || props["media.class"] !== "Stream/Output/Audio") return false;
+        if (props["node.name"] === PW_SINK_NODE || props["node.name"] === PW_MIC_NODE) return false;
+        if (!targetKey || targetKey === "__ALL__") {
+            return !isExcludedDiscordAudio(props);
+        }
+        return getAppKey(props).toLowerCase() === targetKey.toLowerCase();
+    });
+
+    const nodeIds = new Set(appNodes.map(n => n.id));
+    if (nodeIds.size === 0) return 0;
+
+    const outPorts = dump.filter(
+        o =>
+            o.type === "PipeWire:Interface:Port" &&
+            o.info?.direction === "output" &&
+            nodeIds.has(Number(o.info?.props?.["node.id"]))
+    );
+
+    let linked = 0;
+    for (const port of outPorts) {
+        const ch = String(port.info?.props?.["audio.channel"] || "").toUpperCase();
+        const name = String(port.info?.props?.["port.name"] || "").toUpperCase();
+        const targets: number[] = [];
+
+        if (ch === "FL" || name.endsWith("_FL")) {
+            targets.push(inFL.id);
+        } else if (ch === "FR" || name.endsWith("_FR")) {
+            targets.push(inFR.id);
+        } else if (ch === "MONO" || name.endsWith("_MONO")) {
+            targets.push(inFL.id, inFR.id);
+        } else {
+            // Canal desconhecido: envia para ambos os lados
+            targets.push(inFL.id, inFR.id);
+        }
+
+        for (const dstId of targets) {
+            try {
+                await execFileAsync("pw-link", [String(port.id), String(dstId)], { timeout: 1500 });
+                linked++;
+            } catch {
+                // Já linkado ou porta encerrada — ignora
+            }
+        }
+    }
+
+    return linked;
+}
+
+function cleanupLinuxLoopback() {
+    if (linuxRelinkTimer) {
+        clearInterval(linuxRelinkTimer);
+        linuxRelinkTimer = null;
+    }
+    if (linuxLoopbackProc) {
+        try {
+            linuxLoopbackProc.kill("SIGTERM");
+        } catch {
+            // Ignora
+        }
+        linuxLoopbackProc = null;
+    }
+}
+
+export async function listLinuxAudioApps(
+    _: IpcMainInvokeEvent
+): Promise<{ ok: boolean; supported: boolean; apps: LinuxAudioAppItem[] }> {
+    if (process.platform !== "linux") {
+        return { ok: true, supported: false, apps: [] };
+    }
+    try {
+        const dump = await readPwDump();
+        const byKey = new Map<string, string>();
+
+        for (const o of dump) {
+            if (o.type !== "PipeWire:Interface:Node") continue;
+            const props = o.info?.props;
+            if (!props || props["media.class"] !== "Stream/Output/Audio") continue;
+            if (isExcludedDiscordAudio(props)) continue;
+
+            const key = getAppKey(props);
+            if (!key) continue;
+            const media = String(props["media.name"] || "").trim();
+            const label = media && media.toLowerCase() !== key.toLowerCase() && media !== "Playback" && media !== "Playback Stream"
+                ? `${key} — ${media.slice(0, 38)}`
+                : key;
+            if (!byKey.has(key.toLowerCase())) {
+                byKey.set(key.toLowerCase(), label);
+            }
+        }
+
+        const apps: LinuxAudioAppItem[] = [{ key: "__ALL__", label: "Todos os apps (sem Discord · sem eco)" }];
+        for (const [k, label] of byKey.entries()) {
+            apps.push({ key: k, label });
+        }
+
+        return { ok: true, supported: true, apps };
+    } catch {
+        return { ok: false, supported: false, apps: [] };
+    }
+}
+
+export async function startLinuxAudioCapture(
+    _: IpcMainInvokeEvent,
+    targetKey = "__ALL__"
+): Promise<{ ok: boolean; deviceLabel?: string; error?: string }> {
+    if (process.platform !== "linux") {
+        return { ok: false, error: "Captura PipeWire disponível apenas no Linux." };
+    }
+
+    cleanupLinuxLoopback();
+
+    if (!linuxCleanupRegistered) {
+        linuxCleanupRegistered = true;
+        process.once("exit", cleanupLinuxLoopback);
+    }
+
+    try {
+        const proc = spawn(
+            "pw-loopback",
+            [
+                "--name",
+                "customstream-audio",
+                `--capture-props=media.class=Audio/Sink node.name=${PW_SINK_NODE} node.description="CustomStream_In" audio.position=[FL,FR]`,
+                `--playback-props=media.class=Audio/Source/Virtual node.name=${PW_MIC_NODE} node.description="${PW_MIC_LABEL}" audio.position=[FL,FR]`,
+            ],
+            { stdio: "ignore" }
+        );
+
+        linuxLoopbackProc = proc;
+        proc.once("exit", () => {
+            if (linuxLoopbackProc === proc) {
+                linuxLoopbackProc = null;
+                if (linuxRelinkTimer) {
+                    clearInterval(linuxRelinkTimer);
+                    linuxRelinkTimer = null;
+                }
+            }
+        });
+
+        // Aguarda o nó virtual aparecer no PipeWire (até 1.8s)
+        let ready = false;
+        for (let i = 0; i < 12; i++) {
+            await new Promise(r => setTimeout(r, 150));
+            try {
+                const dump = await readPwDump();
+                const hasSink = dump.some(
+                    o => o.type === "PipeWire:Interface:Node" && o.info?.props?.["node.name"] === PW_SINK_NODE
+                );
+                const hasMic = dump.some(
+                    o => o.type === "PipeWire:Interface:Node" && o.info?.props?.["node.name"] === PW_MIC_NODE
+                );
+                if (hasSink && hasMic) {
+                    ready = true;
+                    break;
+                }
+            } catch {
+                // Tenta novamente
+            }
+        }
+
+        if (!ready) {
+            cleanupLinuxLoopback();
+            return { ok: false, error: "PipeWire pw-loopback não inicializou a tempo." };
+        }
+
+        await linkPipeWireAppsToVirtualSink(targetKey);
+
+        // Mantém novos apps/jogos abertos durante a transmissão linkados automaticamente
+        linuxRelinkTimer = setInterval(() => {
+            void linkPipeWireAppsToVirtualSink(targetKey).catch(() => {});
+        }, 2500);
+
+        return { ok: true, deviceLabel: PW_MIC_LABEL };
+    } catch (err) {
+        cleanupLinuxLoopback();
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+}
+
+export function stopLinuxAudioCapture(_: IpcMainInvokeEvent): void {
+    cleanupLinuxLoopback();
 }
 
 export function closeLocalBridge(_: IpcMainInvokeEvent): void {

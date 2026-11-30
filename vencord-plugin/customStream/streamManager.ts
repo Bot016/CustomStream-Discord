@@ -39,6 +39,10 @@ export interface StreamPublishOptions {
     simulcast?: boolean;
     /** Se informado, usa Electron desktopCapturer com esse sourceId */
     desktopSourceId?: string;
+    /** No Linux Wayland/PipeWire: "__ALL__" (todos apps sem Discord) ou nome do app */
+    linuxAudioTarget?: string;
+    onStartLinuxAudio?: (target?: string) => Promise<{ ok: boolean; deviceLabel?: string; error?: string }>;
+    onStopLinuxAudio?: () => Promise<void> | void;
 }
 
 export interface RemoteScreenStream {
@@ -198,6 +202,8 @@ export class CustomStreamManager {
     private room: Room | null = null;
     private listeners = new Set<Listener>();
     private localMediaStream: MediaStream | null = null;
+    private extraAudioStream: MediaStream | null = null;
+    private stopLinuxAudioCb: (() => Promise<void> | void) | null = null;
     private localPublications: LocalTrackPublication[] = [];
     private roomName: string | null = null;
     private error: string | null = null;
@@ -544,11 +550,58 @@ export class CustomStreamManager {
         this.localMediaStream = mediaStream;
 
         const videoTrack = mediaStream.getVideoTracks()[0];
-        const audioTrack = mediaStream.getAudioTracks()[0];
+        let audioTrack = mediaStream.getAudioTracks()[0];
 
         if (!videoTrack) {
             this.cleanupLocalStream();
             throw new Error("Nenhuma trilha de vídeo foi retornada na captura.");
+        }
+
+        // No Linux Wayland, getDisplayMedia/desktopCapturer não trazem trilha de áudio.
+        // Usa PipeWire virtual loopback (pw-loopback + pw-link, excluindo Discord para evitar eco).
+        if (!audioTrack && options.includeAudio && options.onStartLinuxAudio) {
+            try {
+                const pw = await options.onStartLinuxAudio(options.linuxAudioTarget || "__ALL__");
+                if (pw?.ok && pw.deviceLabel) {
+                    this.stopLinuxAudioCb = options.onStopLinuxAudio || null;
+                    const want = pw.deviceLabel.toLowerCase();
+                    let matched: MediaDeviceInfo | undefined;
+                    for (let attempt = 0; attempt < 8; attempt++) {
+                        const devs = await navigator.mediaDevices.enumerateDevices();
+                        matched = devs.find(
+                            d => d.kind === "audioinput" && (d.label || "").toLowerCase().includes(want)
+                        );
+                        if (matched) break;
+                        await new Promise(r => window.setTimeout(r, 250));
+                    }
+
+                    if (matched) {
+                        const extraStream = await navigator.mediaDevices.getUserMedia({
+                            audio: {
+                                deviceId: { exact: matched.deviceId },
+                                echoCancellation: false,
+                                noiseSuppression: false,
+                                autoGainControl: false,
+                                channelCount: 2,
+                            },
+                            video: false,
+                        });
+                        this.extraAudioStream = extraStream;
+                        audioTrack = extraStream.getAudioTracks()[0];
+                        console.info("[CustomStream] Áudio Linux PipeWire capturado:", matched.label);
+                    } else {
+                        console.warn("[CustomStream] Dispositivo PipeWire não apareceu em enumerateDevices:", pw.deviceLabel);
+                        void this.stopLinuxAudioCb?.();
+                        this.stopLinuxAudioCb = null;
+                    }
+                } else if (pw?.error) {
+                    console.warn("[CustomStream] Captura de áudio PipeWire indisponível:", pw.error);
+                }
+            } catch (err) {
+                console.warn("[CustomStream] Falha ao capturar áudio Linux PipeWire:", err);
+                void this.stopLinuxAudioCb?.();
+                this.stopLinuxAudioCb = null;
+            }
         }
 
         if ("contentHint" in videoTrack) {
@@ -742,6 +795,22 @@ export class CustomStreamManager {
                 track.stop();
             }
             this.localMediaStream = null;
+        }
+        if (this.extraAudioStream) {
+            for (const track of this.extraAudioStream.getTracks()) {
+                track.onended = null;
+                track.stop();
+            }
+            this.extraAudioStream = null;
+        }
+        if (this.stopLinuxAudioCb) {
+            const cb = this.stopLinuxAudioCb;
+            this.stopLinuxAudioCb = null;
+            try {
+                void cb();
+            } catch {
+                // Ignora
+            }
         }
     }
 

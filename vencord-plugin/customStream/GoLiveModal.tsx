@@ -10,7 +10,7 @@
 import { React } from "@webpack/common";
 import type { VideoCodec } from "livekit-client";
 
-import type { DesktopSourceItem } from "./native";
+import type { DesktopSourceItem, LinuxAudioAppItem } from "./native";
 import {
     type ContentHintMode,
     getSupportedSendCodecs,
@@ -23,6 +23,7 @@ export interface GoLiveModalProps {
     initialOptions: Omit<StreamPublishOptions, "desktopSourceId">;
     isCurrentlySharing: boolean;
     onLoadDesktopSources: () => Promise<DesktopSourceItem[] | null>;
+    onLoadLinuxAudioApps?: () => Promise<{ supported: boolean; apps: LinuxAudioAppItem[] }>;
     onStartShare: (options: StreamPublishOptions) => Promise<void>;
     onStopShare: () => Promise<void>;
     onClose: () => void;
@@ -69,6 +70,7 @@ export function GoLiveModal({
     initialOptions,
     isCurrentlySharing,
     onLoadDesktopSources,
+    onLoadLinuxAudioApps,
     onStartShare,
     onStopShare,
     onClose,
@@ -79,6 +81,8 @@ export function GoLiveModal({
     const [loadingSources, setLoadingSources] = React.useState(true);
     const [selectedSourceId, setSelectedSourceId] = React.useState<string | undefined>(undefined);
     const [tab, setTab] = React.useState<"screens" | "windows">("screens");
+    const [linuxAudioApps, setLinuxAudioApps] = React.useState<LinuxAudioAppItem[] | null>(null);
+    const [linuxAudioTarget, setLinuxAudioTarget] = React.useState<string>("__ALL__");
 
     const supportedCodecs = React.useMemo(() => getSupportedSendCodecs(), []);
     const [resolution, setResolution] = React.useState<ResolutionPreset>(startOpts.resolution);
@@ -118,7 +122,16 @@ export function GoLiveModal({
 
     React.useEffect(() => {
         void loadSources();
-    }, [loadSources]);
+        if (onLoadLinuxAudioApps) {
+            void onLoadLinuxAudioApps()
+                .then(res => {
+                    if (res?.supported && res.apps.length > 0) {
+                        setLinuxAudioApps(res.apps);
+                    }
+                })
+                .catch(() => {});
+        }
+    }, [loadSources, onLoadLinuxAudioApps]);
 
     const screenSources = (sources || []).filter(s => s.id.startsWith("screen:"));
     const windowSources = (sources || []).filter(s => !s.id.startsWith("screen:"));
@@ -160,6 +173,7 @@ export function GoLiveModal({
             includeAudio,
             simulcast,
             desktopSourceId: useBrowserPicker ? undefined : selectedSourceId,
+            linuxAudioTarget: linuxAudioApps ? linuxAudioTarget : undefined,
         };
 
         try {
@@ -388,14 +402,37 @@ export function GoLiveModal({
 
                             <div className="cs-pill-group">
                                 <span className="cs-pill-label">Opções</span>
-                                <label className="cs-check" title="No Windows/Electron captura o som global do sistema (pode dar eco da call)">
+                                <label className="cs-check" title="No Windows captura o som do sistema; no Linux Wayland usa PipeWire excluindo o Discord (sem eco)">
                                     <input
                                         type="checkbox"
                                         checked={includeAudio}
                                         onChange={e => setIncludeAudio(e.target.checked)}
                                     />
-                                    Som do sistema
+                                    Som do sistema{linuxAudioApps ? " (PipeWire)" : ""}
                                 </label>
+                                {includeAudio && linuxAudioApps && linuxAudioApps.length > 0 && (
+                                    <select
+                                        value={linuxAudioTarget}
+                                        onChange={e => setLinuxAudioTarget(e.target.value)}
+                                        style={{
+                                            marginTop: 4,
+                                            padding: "4px 8px",
+                                            borderRadius: 6,
+                                            border: "1px solid rgba(255,255,255,0.14)",
+                                            background: "rgba(0,0,0,0.35)",
+                                            color: "#f2f3f5",
+                                            fontSize: 12,
+                                            maxWidth: 260,
+                                        }}
+                                        title="Escolha de qual app capturar o som no Linux PipeWire"
+                                    >
+                                        {linuxAudioApps.map(a => (
+                                            <option key={a.key} value={a.key} style={{ background: "#1e1f22", color: "#f2f3f5" }}>
+                                                {a.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
                                 {resolution !== "720p" && (
                                     <label className="cs-check" title="Envia também uma camada 720p30 leve para amigos em internet lenta alternarem HD/SD">
                                         <input
