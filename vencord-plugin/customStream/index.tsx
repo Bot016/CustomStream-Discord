@@ -31,7 +31,13 @@ import {
     syncRemoteAudioElements,
     uninstallNativeVideoBridge,
 } from "./NativeVideoBridge";
-import { CustomStreamManager, ResolutionPreset, StreamPublishOptions } from "./streamManager";
+import {
+    CustomStreamManager,
+    getSupportedSendCodecs,
+    pickBestSupportedCodec,
+    ResolutionPreset,
+    StreamPublishOptions,
+} from "./streamManager";
 import { VoiceLiveBadge, VoicePanelBar } from "./VoicePanelBar";
 
 const logger = new Logger("CustomStream");
@@ -95,13 +101,13 @@ export const settings = definePluginSettings({
     },
     defaultCodec: {
         type: OptionType.SELECT,
-        description: "Codec de vídeo preferido (Auto usa H.264 GPU no Windows/Mac e VP8 no Linux)",
+        description: "Codec de vídeo preferido (Auto usa AV1 — compatível com Windows, Linux e Mac)",
         options: [
-            { label: "Automático (Recomendado)", value: "auto", default: true },
-            { label: "H.264 (GPU Windows/Mac)", value: "h264" },
-            { label: "VP8 (Mais rápido no Linux)", value: "vp8" },
+            { label: "Automático (AV1 · Recomendado)", value: "auto", default: true },
+            { label: "AV1 (Universal · Alta qualidade)", value: "av1" },
+            { label: "H.264 (Windows / Vesktop)", value: "h264" },
+            { label: "VP8 (Fallback leve)", value: "vp8" },
             { label: "VP9", value: "vp9" },
-            { label: "AV1", value: "av1" },
         ],
     },
 });
@@ -307,11 +313,13 @@ function handleKeyDown(e: KeyboardEvent) {
 function resolveDefaultCodec(): VideoCodec {
     const configured = settings.store.defaultCodec;
     if (configured && configured !== "auto") {
-        return configured as VideoCodec;
+        return pickBestSupportedCodec(configured as VideoCodec);
     }
-    const ua = navigator.userAgent || "";
-    const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
-    return isLinux ? "vp8" : "h264";
+    const supported = getSupportedSendCodecs();
+    // AV1 funciona em todos os clientes (Windows, Linux oficial/Vesktop e Mac M-series) sem depender de H.264 no Electron
+    if (supported.has("av1")) return "av1";
+    if (supported.has("h264")) return "h264";
+    return "vp8";
 }
 
 function ModalRootContainer() {

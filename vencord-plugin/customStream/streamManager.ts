@@ -91,6 +91,36 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 /**
+ * Retorna os codecs de vídeo realmente suportados pelo RTCRtpSender deste cliente
+ * (evita tentar publicar H.264 no Discord Oficial do Linux/macOS onde o Electron não inclui H.264 no WebRTC).
+ */
+export function getSupportedSendCodecs(): Set<VideoCodec> {
+    const supported = new Set<VideoCodec>();
+    try {
+        const caps = RTCRtpSender.getCapabilities?.("video")?.codecs || [];
+        for (const c of caps) {
+            const mime = (c.mimeType || "").toLowerCase();
+            if (mime === "video/h264") supported.add("h264");
+            else if (mime === "video/av1") supported.add("av1");
+            else if (mime === "video/vp8") supported.add("vp8");
+            else if (mime === "video/vp9") supported.add("vp9");
+        }
+    } catch {
+        // Ignora
+    }
+    return supported;
+}
+
+export function pickBestSupportedCodec(preferred: VideoCodec): VideoCodec {
+    const supported = getSupportedSendCodecs();
+    if (supported.size === 0 || supported.has(preferred)) return preferred;
+    for (const fallback of ["av1", "h264", "vp8", "vp9"] as VideoCodec[]) {
+        if (supported.has(fallback)) return fallback;
+    }
+    return preferred;
+}
+
+/**
  * Ordena e aplica setCodecPreferences no RTCRtpTransceiver ANTES do createOffer()
  * para garantir que o SDP Offer negocie exatamente o codec escolhido (evita
  * descompasso onde AddTrack pede video/h264 mas o SDP sai em video/VP8).
@@ -549,10 +579,17 @@ export class CustomStreamManager {
 
             const useSimulcast = Boolean(options.simulcast && options.resolution !== "720p");
 
+            const effectiveCodec = pickBestSupportedCodec(options.codec);
+            if (effectiveCodec !== options.codec) {
+                console.warn(
+                    `[CustomStream] Codec ${options.codec} não suportado por este cliente; usando ${effectiveCodec}.`
+                );
+            }
+
             // CRÍTICO no livekit-client: para source === ScreenShare, lê screenShareEncoding (ignora videoEncoding).
             // backupCodec: false impede fallback silencioso em VP8.
             // pendingPublishCodec + LocalSenderCreated aplica setCodecPreferences no transceiver antes do SDP Offer.
-            this.pendingPublishCodec = options.codec;
+            this.pendingPublishCodec = effectiveCodec;
             let videoPub: LocalTrackPublication;
             try {
                 videoPub = await this.room.localParticipant.publishTrack(videoTrack, {
@@ -560,7 +597,7 @@ export class CustomStreamManager {
                     source: Track.Source.ScreenShare,
                     simulcast: useSimulcast,
                     backupCodec: false,
-                    videoCodec: options.codec,
+                    videoCodec: effectiveCodec,
                     scalabilityMode: "L1T1",
                     videoEncoding: encoding,
                     screenShareEncoding: encoding,

@@ -11,7 +11,13 @@ import { React } from "@webpack/common";
 import type { VideoCodec } from "livekit-client";
 
 import type { DesktopSourceItem } from "./native";
-import type { ContentHintMode, ResolutionPreset, StreamPublishOptions } from "./streamManager";
+import {
+    type ContentHintMode,
+    getSupportedSendCodecs,
+    pickBestSupportedCodec,
+    type ResolutionPreset,
+    type StreamPublishOptions,
+} from "./streamManager";
 
 export interface GoLiveModalProps {
     initialOptions: Omit<StreamPublishOptions, "desktopSourceId">;
@@ -34,10 +40,10 @@ const RESOLUTIONS: { label: string; value: ResolutionPreset }[] = [
 const FPS_OPTIONS = [30, 60];
 const BITRATE_OPTIONS = [4, 8, 12, 16, 20];
 const CODEC_OPTIONS: { label: string; value: VideoCodec }[] = [
+    { label: "AV1", value: "av1" },
     { label: "H.264", value: "h264" },
     { label: "VP8", value: "vp8" },
     { label: "VP9", value: "vp9" },
-    { label: "AV1", value: "av1" },
 ];
 
 function loadSavedOptions(fallback: Omit<StreamPublishOptions, "desktopSourceId">) {
@@ -74,10 +80,11 @@ export function GoLiveModal({
     const [selectedSourceId, setSelectedSourceId] = React.useState<string | undefined>(undefined);
     const [tab, setTab] = React.useState<"screens" | "windows">("screens");
 
+    const supportedCodecs = React.useMemo(() => getSupportedSendCodecs(), []);
     const [resolution, setResolution] = React.useState<ResolutionPreset>(startOpts.resolution);
     const [fps, setFps] = React.useState<number>(startOpts.fps);
     const [bitrateMbps, setBitrateMbps] = React.useState<number>(startOpts.bitrateMbps);
-    const [codec, setCodec] = React.useState<VideoCodec>(startOpts.codec);
+    const [codec, setCodec] = React.useState<VideoCodec>(() => pickBestSupportedCodec(startOpts.codec));
     const [contentHint, setContentHint] = React.useState<ContentHintMode>(startOpts.contentHint);
     const [includeAudio, setIncludeAudio] = React.useState<boolean>(startOpts.includeAudio);
     const [simulcast, setSimulcast] = React.useState<boolean>(Boolean(startOpts.simulcast));
@@ -184,7 +191,7 @@ export function GoLiveModal({
         }
     };
 
-    const isSvcCodec = codec === "vp9" || codec === "av1";
+    const isH264Warning = codec === "h264";
 
     return (
         <div
@@ -328,23 +335,33 @@ export function GoLiveModal({
                             <div className="cs-pill-group">
                                 <span className="cs-pill-label">Codec</span>
                                 <div className="cs-pills">
-                                    {CODEC_OPTIONS.map(c => (
-                                        <button
-                                            type="button"
-                                            key={c.value}
-                                            className={`cs-pill ${codec === c.value ? "cs-pill-active" : ""}`}
-                                            onClick={() => setCodec(c.value)}
-                                        >
-                                            {c.label}
-                                        </button>
-                                    ))}
+                                    {CODEC_OPTIONS.map(c => {
+                                        const isSupported = supportedCodecs.size === 0 || supportedCodecs.has(c.value);
+                                        return (
+                                            <button
+                                                type="button"
+                                                key={c.value}
+                                                disabled={!isSupported}
+                                                title={
+                                                    isSupported
+                                                        ? c.label
+                                                        : `${c.label} não é suportado pelo WebRTC deste cliente (use AV1 ou Vesktop)`
+                                                }
+                                                className={`cs-pill ${codec === c.value ? "cs-pill-active" : ""}`}
+                                                style={!isSupported ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
+                                                onClick={() => isSupported && setCodec(c.value)}
+                                            >
+                                                {c.label}
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             </div>
                         </div>
 
-                        {isSvcCodec && (
+                        {isH264Warning && (
                             <div className="cs-warn-box">
-                                ⚠️ VP9 e AV1 podem ficar limitados a 5 FPS no Chromium+LiveKit (modo L1T3). Para 60 FPS lisos, prefira <strong>H.264</strong> (Windows/Mac) ou <strong>VP8</strong> (Linux).
+                                ℹ️ <strong>H.264</strong> só abre em quem usa Windows ou Vesktop (Discord oficial do Linux/Mac não decodifica H.264 no WebRTC). Para compatibilidade com todos, use <strong>AV1</strong>.
                             </div>
                         )}
 
