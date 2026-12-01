@@ -271,10 +271,32 @@ export async function requestStreamToken(
             };
         }
 
+        const livekitUrlStr = String(data.livekitUrl || "");
+        try {
+            const lkParsed = new URL(livekitUrlStr);
+            if (lkParsed.protocol === "wss:" || lkParsed.protocol === "https:") {
+                const targetPort = Number(lkParsed.port || 443);
+                const targetHostname = lkParsed.hostname;
+                const targetHostHeader = lkParsed.host;
+                // Sempre usa ponte local 127.0.0.1 para sinalização WS/HTTP do LiveKit:
+                // evita bloqueio da CSP (connect-src) do Discord/Vesktop e cache antigo de DNS no Chromium.
+                // A mídia WebRTC (UDP 7882 / TCP 7881) continua indo 100% direto ao servidor LiveKit.
+                const bridgePort = await ensureLocalBridge(targetHostname, targetPort, targetHostname, targetHostHeader);
+                return {
+                    ok: true,
+                    token: data.token,
+                    livekitUrl: `ws://127.0.0.1:${bridgePort}`,
+                    usedLocalBridge: true,
+                };
+            }
+        } catch {
+            // Se livekitUrl não for URL wss/https padrão, retorna como veio
+        }
+
         return {
             ok: true,
             token: data.token,
-            livekitUrl: data.livekitUrl,
+            livekitUrl: livekitUrlStr,
             usedLocalBridge: false,
         };
     } catch (err) {

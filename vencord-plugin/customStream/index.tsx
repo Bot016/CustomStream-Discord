@@ -49,9 +49,9 @@ const Native = (typeof VencordNative !== "undefined"
 export const settings = definePluginSettings({
     serverUrl: {
         type: OptionType.STRING,
-        description: "URL do seu servidor de stream (ex: https://stream.lorenzo.bot:8443)",
-        default: "https://stream.lorenzo.bot:8443",
-        placeholder: "https://stream.lorenzo.bot:8443",
+        description: "URL do seu servidor de stream (ex: https://stream.lorenzo.bot)",
+        default: "https://stream.lorenzo.bot",
+        placeholder: "https://stream.lorenzo.bot",
     },
     localServerIp: {
         type: OptionType.STRING,
