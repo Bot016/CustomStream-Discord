@@ -3,7 +3,7 @@
  *
  * - ChannelRTCStore.getMode(channelId) -> "video" quando há stream ativa (grade/foco/PiP nativos do Discord)
  * - Assinatura sob demanda: 0 kbps e 0% GPU/CPU antes de clicar em "Assistir transmissão"
- * - Contador de espectadores (👁 N) em tempo real + troca HD/SD quando Simulcast estiver ativo
+ * - Contador de espectadores (👁 N) em tempo real
  * - Cliques no vídeo passam direto para o Discord (Foco ↔ Grade / botão de participantes)
  */
 
@@ -15,7 +15,6 @@ import type {
     RemoteScreenStream,
     StreamStateSnapshot,
     StreamStats,
-    ViewerQualityMode,
 } from "./streamManager";
 
 const bridgeLogger = new Logger("CustomStreamBridge");
@@ -392,7 +391,6 @@ function NativeTileCard({
 
     const pref = getViewerPref(userId);
     const isWatching = pref.watching;
-    const qualityMode: ViewerQualityMode = manager.getParticipantVideoQuality(userId);
 
     // Só anexa o <video> quando o usuário estiver assistindo (0% GPU/CPU antes de clicar "Assistir")
     React.useEffect(() => {
@@ -460,13 +458,6 @@ function NativeTileCard({
         } catch {
             // Ignora
         }
-    };
-
-    const handleToggleQuality = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        const next: ViewerQualityMode = qualityMode === "high" ? "low" : "high";
-        manager.setParticipantVideoQuality(userId, next);
-        forceUpdate();
     };
 
     const card = (
@@ -578,17 +569,6 @@ function NativeTileCard({
                                     title="Volume da transmissão"
                                 />
                             </>
-                        )}
-
-                        {!isSelf && remoteStream?.isSimulcast && (
-                            <button
-                                type="button"
-                                className={`cs-btn ${qualityMode === "high" ? "cs-btn-primary" : "cs-btn-dark"}`}
-                                onClick={handleToggleQuality}
-                                title="Alternar qualidade recebida (HD original / SD 720p)"
-                            >
-                                {qualityMode === "high" ? "HD" : "SD 720p"}
-                            </button>
                         )}
 
                         {isSelf && (

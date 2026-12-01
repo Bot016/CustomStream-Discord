@@ -53,12 +53,6 @@ export const settings = definePluginSettings({
         default: "https://stream.lorenzo.bot",
         placeholder: "https://stream.lorenzo.bot",
     },
-    localServerIp: {
-        type: OptionType.STRING,
-        description: "IP local do servidor na sua LAN (opcional — só para quem está na mesma rede do servidor sem NAT Loopback)",
-        default: "",
-        placeholder: "ex: 192.168.1.50 (deixe vazio fora de casa)",
-    },
     roomSecret: {
         type: OptionType.STRING,
         description: "Senha compartilhada do grupo (ROOM_SECRET do servidor)",
@@ -170,7 +164,6 @@ async function connectToVoiceRoom(channelId: string): Promise<void> {
 
             const payload = {
                 serverUrl,
-                localServerIp: settings.store.localServerIp.trim(),
                 secret,
                 roomName: targetRoom,
                 identity,

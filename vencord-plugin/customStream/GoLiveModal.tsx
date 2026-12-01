@@ -3,8 +3,6 @@
  *
  * - Presets rápidos de 1 clique (Jogo 1080p60, Texto 1440p30, Econômico 720p30)
  * - Lembra automaticamente a última configuração escolhida
- * - Alerta para a armadilha de 5 FPS em VP9/AV1 no LiveKit+Chromium
- * - Opção de Simulcast (camada extra 720p30 para amigos em internet lenta)
  */
 
 import { React } from "@webpack/common";
@@ -59,7 +57,6 @@ function loadSavedOptions(fallback: Omit<StreamPublishOptions, "desktopSourceId"
             codec: (parsed.codec || fallback.codec) as VideoCodec,
             contentHint: (parsed.contentHint || fallback.contentHint) as ContentHintMode,
             includeAudio: typeof parsed.includeAudio === "boolean" ? parsed.includeAudio : fallback.includeAudio,
-            simulcast: typeof parsed.simulcast === "boolean" ? parsed.simulcast : Boolean(fallback.simulcast),
         };
     } catch {
         return fallback;
@@ -91,7 +88,6 @@ export function GoLiveModal({
     const [codec, setCodec] = React.useState<VideoCodec>(() => pickBestSupportedCodec(startOpts.codec));
     const [contentHint, setContentHint] = React.useState<ContentHintMode>(startOpts.contentHint);
     const [includeAudio, setIncludeAudio] = React.useState<boolean>(startOpts.includeAudio);
-    const [simulcast, setSimulcast] = React.useState<boolean>(Boolean(startOpts.simulcast));
 
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
@@ -157,7 +153,6 @@ export function GoLiveModal({
             setBitrateMbps(4);
             setCodec(osBestCodec);
             setContentHint("motion");
-            setSimulcast(false);
         }
     };
 
@@ -171,7 +166,6 @@ export function GoLiveModal({
             codec,
             contentHint,
             includeAudio,
-            simulcast,
             desktopSourceId: useBrowserPicker ? undefined : selectedSourceId,
             linuxAudioTarget: linuxAudioApps ? linuxAudioTarget : undefined,
         };
@@ -179,7 +173,7 @@ export function GoLiveModal({
         try {
             window.localStorage.setItem(
                 STORAGE_KEY,
-                JSON.stringify({ resolution, fps, bitrateMbps, codec, contentHint, includeAudio, simulcast })
+                JSON.stringify({ resolution, fps, bitrateMbps, codec, contentHint, includeAudio })
             );
         } catch {
             // Ignora erro de localStorage
@@ -432,16 +426,6 @@ export function GoLiveModal({
                                             </option>
                                         ))}
                                     </select>
-                                )}
-                                {resolution !== "720p" && (
-                                    <label className="cs-check" title="Envia também uma camada 720p30 leve para amigos em internet lenta alternarem HD/SD">
-                                        <input
-                                            type="checkbox"
-                                            checked={simulcast}
-                                            onChange={e => setSimulcast(e.target.checked)}
-                                        />
-                                        Camada 720p extra (Simulcast)
-                                    </label>
                                 )}
                             </div>
                         </div>
