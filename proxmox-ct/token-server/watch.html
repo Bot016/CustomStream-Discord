@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e1f22" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>CustomStream · Assistir</title>
+  <style>
+    :root {
+      --bg: #1e1f22;
+      --panel: #2b2d31;
+      --panel-2: #313338;
+      --border: rgba(255,255,255,0.08);
+      --text: #f2f3f5;
+      --muted: #b5bac1;
+      --accent: #5865f2;
+      --accent-hover: #4752c4;
+      --danger: #da373c;
+      --live: #f23f42;
+      --ok: #23a55a;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      padding: env(safe-area-inset-top) 14px calc(24px + env(safe-area-inset-bottom));
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding-top: 16px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #80848e; display: inline-block; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(35,165,90,.7); }
+    .dot.live { background: var(--live); box-shadow: 0 0 8px rgba(242,63,66,.7); }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .col { display: flex; flex-direction: column; gap: 6px; flex: 1 1 180px; }
+    label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    input {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #1e1f22; color: var(--text);
+      font-size: 15px; outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    button {
+      border: 0; border-radius: 8px; padding: 10px 14px;
+      font-size: 14px; font-weight: 600; cursor: pointer;
+      color: #fff; background: var(--accent);
+      transition: background .15s, opacity .15s;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-ghost { background: #3b3d44; color: var(--text); }
+    .btn-ghost:hover { background: #474a53; }
+    .btn-danger { background: var(--danger); }
+    .btn-danger:hover { background: #b82c31; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11px; font-weight: 800; padding: 3px 8px;
+      border-radius: 999px; background: var(--live); color: #fff;
+      text-transform: uppercase; letter-spacing: .04em;
+    }
+    .pill-muted { background: #3b3d44; color: var(--muted); font-weight: 600; }
+    .error {
+      background: rgba(218,55,60,.16); border: 1px solid rgba(218,55,60,.45);
+      color: #ff9c9e; padding: 10px 12px; border-radius: 8px; font-size: 13px;
+      margin-top: 10px;
+    }
+    .room-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--panel-2); border: 1px solid var(--border);
+      padding: 12px; border-radius: 10px; margin-top: 10px; flex-wrap: wrap;
+    }
+    .room-meta { display: flex; flex-direction: column; gap: 4px; }
+    .room-name { font-weight: 700; font-size: 15px; }
+    .room-sub { font-size: 13px; color: var(--muted); }
+    .stage {
+      position: relative; background: #000; border-radius: 12px; overflow: hidden;
+      border: 1px solid var(--border); aspect-ratio: 16 / 9; width: 100%;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .stage video {
+      width: 100%; height: 100%; object-fit: contain; background: #000;
+    }
+    .stage-empty {
+      text-align: center; color: var(--muted); padding: 24px; font-size: 14px;
+    }
+    .stats-bar {
+      position: absolute; top: 10px; left: 10px;
+      background: rgba(0,0,0,.68); color: #fff;
+      padding: 4px 8px; border-radius: 6px; font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      pointer-events: none;
+    }
+    .controls {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .vol-wrap { display: inline-flex; align-items: center; gap: 6px; }
+    .vol-wrap input[type=range] { width: 110px; padding: 0; }
+    .streamers { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .streamer-chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--panel-2); border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 10px; cursor: pointer;
+    }
+    .streamer-chip.active { border-color: var(--accent); background: rgba(88,101,242,.22); }
+    .hidden { display: none !important; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span id="statusDot" class="dot"></span>
+        <span>CustomStream</span>
+        <span id="statusText" class="pill pill-muted">Desconectado</span>
+      </div>
+      <div class="row">
+        <button id="leaveBtn" class="btn-danger hidden" type="button">Sair da sala</button>
+      </div>
+    </header>
+
+    <!-- Tela de login / escolha de sala -->
+    <section id="lobbyCard" class="card">
+      <div class="row">
+        <div class="col">
+          <label for="nameInput">Seu nome</label>
+          <input id="nameInput" type="text" placeholder="Ex: Lorenzo (Celular)" autocomplete="nickname" />
+        </div>
+        <div class="col">
+          <label for="secretInput">Senha do grupo</label>
+          <input id="secretInput" type="password" placeholder="ROOM_SECRET" autocomplete="current-password" />
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 12px;">
+        <button id="loadRoomsBtn" type="button">Buscar salas ao vivo</button>
+        <div class="col" style="min-width: 200px;">
+          <input id="manualRoomInput" type="text" placeholder="Ou digite o ID da sala (ex: vc-123...)" />
+        </div>
+        <button id="joinManualBtn" class="btn-ghost" type="button">Entrar na sala</button>
+      </div>
+
+      <div id="lobbyError" class="error hidden"></div>
+      <div id="roomsList"></div>
+      <div class="hint">Dica: continue na call de voz pelo app do Discord e abra esta página só para assistir ao vídeo em 60 FPS.</div>
+    </section>
+
+    <!-- Tela da sala conectada -->
+    <section id="roomCard" class="card hidden">
+      <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+        <div>
+          <strong id="roomTitle">Sala</strong>
+          <span id="participantCount" class="pill pill-muted" style="margin-left: 8px;">0 pessoas</span>
+        </div>
+        <button id="shareBtn" class="btn-ghost hidden" type="button">Transmitir minha tela</button>
+      </div>
+
+      <div id="streamersBar" class="streamers"></div>
+
+      <div id="stage" class="stage">
+        <div id="stageEmpty" class="stage-empty">Ninguém está transmitindo tela nesta sala no momento.</div>
+        <video id="videoEl" class="hidden" playsinline autoplay muted></video>
+        <div id="statsBar" class="stats-bar hidden"></div>
+      </div>
+
+      <audio id="audioEl" autoplay playsinline></audio>
+
+      <div class="controls">
+        <button id="muteBtn" class="btn-ghost" type="button">🔊 Som</button>
+        <div class="vol-wrap">
+          <input id="volSlider" type="range" min="0" max="1" step="0.05" value="0.9" />
+        </div>
+        <button id="pipBtn" class="btn-ghost" type="button">PiP</button>
+        <button id="fsBtn" class="btn-ghost" type="button">⛶ Tela cheia</button>
+      </div>
+
+      <div id="roomError" class="error hidden"></div>
+    </section>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.15.6/dist/livekit-client.umd.min.js"></script>
+  <script>
+    (() => {
+      const LK = window.LivekitClient;
+      const $ = id => document.getElementById(id);
+
+      const statusDot = $("statusDot");
+      const statusText = $("statusText");
+      const leaveBtn = $("leaveBtn");
+      const lobbyCard = $("lobbyCard");
+      const roomCard = $("roomCard");
+      const nameInput = $("nameInput");
+      const secretInput = $("secretInput");
+      const manualRoomInput = $("manualRoomInput");
+      const loadRoomsBtn = $("loadRoomsBtn");
+      const joinManualBtn = $("joinManualBtn");
+      const lobbyError = $("lobbyError");
+      const roomsList = $("roomsList");
+      const roomTitle = $("roomTitle");
+      const participantCount = $("participantCount");
+      const streamersBar = $("streamersBar");
+      const stage = $("stage");
+      const stageEmpty = $("stageEmpty");
+      const videoEl = $("videoEl");
+      const audioEl = $("audioEl");
+      const statsBar = $("statsBar");
+      const muteBtn = $("muteBtn");
+      const volSlider = $("volSlider");
+      const pipBtn = $("pipBtn");
+      const fsBtn = $("fsBtn");
+      const shareBtn = $("shareBtn");
+      const roomError = $("roomError");
+
+      const STORAGE_KEY = "customStream:webWatch:v1";
+      const DATA_TOPIC = "cs-watch";
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+
+      let room = null;
+      let watchingId = null;
+      let muted = false;
+      let statsTimer = null;
+      let prevBytes = { bytes: 0, ts: 0 };
+      let forceStopped = new Set();
+      let localShareTracks = [];
+
+      // Restaura nome/senha salvos
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+        if (saved.name) nameInput.value = saved.name;
+        if (saved.secret) secretInput.value = saved.secret;
+      } catch {}
+
+      const qs = new URLSearchParams(location.search);
+      if (qs.get("room")) manualRoomInput.value = qs.get("room");
+
+      function savePrefs() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            name: nameInput.value.trim(),
+            secret: secretInput.value,
+          }));
+        } catch {}
+      }
+
+      function showErr(el, msg) {
+        if (!msg) {
+          el.classList.add("hidden");
+          el.textContent = "";
+        } else {
+          el.textContent = msg;
+          el.classList.remove("hidden");
+        }
+      }
+
+      function setStatus(state, label) {
+        statusDot.className = "dot" + (state ? " " + state : "");
+        statusText.textContent = label;
+      }
+
+      function getLiveStreamers() {
+        if (!room) return [];
+        const list = [];
+        for (const p of room.remoteParticipants.values()) {
+          if (forceStopped.has(p.identity)) continue;
+          let videoPub = null;
+          let audioPub = null;
+          for (const pub of p.trackPublications.values()) {
+            if (pub.source === LK.Track.Source.ScreenShare && pub.kind === LK.Track.Kind.Video) {
+              videoPub = pub;
+            } else if (pub.source === LK.Track.Source.ScreenShareAudio && pub.kind === LK.Track.Kind.Audio) {
+              audioPub = pub;
+            }
+          }
+          if (videoPub) {
+            list.push({
+              id: p.identity,
+              name: p.name || p.identity,
+              videoPub,
+              audioPub,
+            });
+          }
+        }
+        return list;
+      }
+
+      function clearVideoAndAudio() {
+        videoEl.srcObject = null;
+        videoEl.classList.add("hidden");
+        audioEl.pause();
+        audioEl.srcObject = null;
+        statsBar.classList.add("hidden");
+        if (statsTimer) {
+          clearInterval(statsTimer);
+          statsTimer = null;
+        }
+        prevBytes = { bytes: 0, ts: 0 };
+      }
+
+      function notifyWatch(targetId, isWatching) {
+        if (!room || room.state !== LK.ConnectionState.Connected) return;
+        try {
+          const payload = encoder.encode(JSON.stringify({ type: "watch", targetId, watching: isWatching }));
+          room.localParticipant.publishData(payload, { reliable: true, topic: DATA_TOPIC });
+        } catch {}
+      }
+
+      function selectStreamer(targetId) {
+        if (!room) return;
+        if (watchingId && watchingId !== targetId) {
+          const prevP = Array.from(room.remoteParticipants.values()).find(p => p.identity === watchingId);
+          if (prevP) {
+            for (const pub of prevP.trackPublications.values()) {
+              if (pub.source === LK.Track.Source.ScreenShare || pub.source === LK.Track.Source.ScreenShareAudio) {
+                pub.setSubscribed(false);
+              }
+            }
+          }
+          notifyWatch(watchingId, false);
+        }
+
+        watchingId = targetId;
+        clearVideoAndAudio();
+
+        if (targetId) {
+          const p = Array.from(room.remoteParticipants.values()).find(x => x.identity === targetId);
+          if (p) {
+            for (const pub of p.trackPublications.values()) {
+              if (pub.source === LK.Track.Source.ScreenShare || pub.source === LK.Track.Source.ScreenShareAudio) {
+                pub.setSubscribed(true);
+              }
+            }
+            notifyWatch(targetId, true);
+          }
+        }
+        renderRoom();
+      }
+
+      function attachActiveMedia(streamer) {
+        if (!streamer) {
+          clearVideoAndAudio();
+          return;
+        }
+        const vTrack = streamer.videoPub?.track;
+        const aTrack = streamer.audioPub?.track;
+
+        if (vTrack) {
+          if (videoEl.srcObject?.getVideoTracks?.()[0] !== vTrack.mediaStreamTrack) {
+            vTrack.attach(videoEl);
+          }
+          videoEl.classList.remove("hidden");
+          videoEl.play().catch(() => {});
+          stageEmpty.classList.add("hidden");
+
+          if (!statsTimer) {
+            prevBytes = { bytes: 0, ts: 0 };
+            statsTimer = setInterval(async () => {
+              try {
+                const report = await vTrack.getRTCStatsReport();
+                if (!report) return;
+                let w = 0, h = 0, fps = 0, bytes = 0, ts = 0, codecId = "";
+                const codecs = new Map();
+                report.forEach(st => {
+                  if (st.type === "codec" && st.mimeType) codecs.set(st.id, st.mimeType.replace("video/", ""));
+                  if (st.type === "inbound-rtp" && st.kind === "video") {
+                    w = st.frameWidth || w;
+                    h = st.frameHeight || h;
+                    fps = Math.round(st.framesPerSecond || 0);
+                    bytes = st.bytesReceived || 0;
+                    ts = st.timestamp || Date.now();
+                    codecId = st.codecId || "";
+                  }
+                });
+                let mbps = "0.0";
+                if (prevBytes.ts > 0 && ts > prevBytes.ts && bytes >= prevBytes.bytes) {
+                  mbps = (((bytes - prevBytes.bytes) * 8) / ((ts - prevBytes.ts) / 1000) / 1e6).toFixed(1);
+                }
+                prevBytes = { bytes, ts };
+                if (w > 0) {
+                  statsBar.textContent = `${w}x${h} · ${fps} fps · ${mbps} Mbps · ${codecs.get(codecId) || "—"}`;
+                  statsBar.classList.remove("hidden");
+                }
+              } catch {}
+            }, 1000);
+          }
+        } else {
+          videoEl.classList.add("hidden");
+          stageEmpty.textContent = `Conectando vídeo de ${streamer.name}...`;
+          stageEmpty.classList.remove("hidden");
+        }
+
+        if (aTrack) {
+          if (audioEl.srcObject?.getAudioTracks?.()[0] !== aTrack.mediaStreamTrack) {
+            aTrack.attach(audioEl);
+          }
+          audioEl.volume = muted ? 0 : Number(volSlider.value);
+          audioEl.play().catch(() => {});
+        } else {
+          audioEl.pause();
+          audioEl.srcObject = null;
+        }
+      }
+
+      function renderRoom() {
+        if (!room) return;
+        const count = room.remoteParticipants.size + 1;
+        participantCount.textContent = count === 1 ? "1 pessoa" : `${count} pessoas`;
+
+        const streamers = getLiveStreamers();
+        if (watchingId && !streamers.some(s => s.id === watchingId)) {
+          watchingId = null;
+          clearVideoAndAudio();
+        }
+        // Auto-seleciona se só houver 1 pessoa transmitindo e o usuário já clicou pra entrar
+        if (!watchingId && streamers.length === 1) {
+          selectStreamer(streamers[0].id);
+          return;
+        }
+
+        streamersBar.innerHTML = "";
+        for (const s of streamers) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "streamer-chip" + (watchingId === s.id ? " active" : "");
+          btn.innerHTML = `<span class="pill">AO VIVO</span><span></span>`;
+          btn.querySelector("span:last-child").textContent = s.name;
+          btn.onclick = () => selectStreamer(watchingId === s.id ? null : s.id);
+          streamersBar.appendChild(btn);
+        }
+
+        const active = streamers.find(s => s.id === watchingId) || null;
+        if (active) {
+          setStatus("live", `Assistindo ${active.name}`);
+          attachActiveMedia(active);
+        } else {
+          setStatus("ok", "Conectado");
+          clearVideoAndAudio();
+          stageEmpty.textContent = streamers.length > 0
+            ? "Toque em uma transmissão acima para assistir."
+            : "Ninguém está transmitindo tela nesta sala no momento.";
+          stageEmpty.classList.remove("hidden");
+        }
+      }
+
+      async function loadRooms() {
+        showErr(lobbyError, "");
+        const secret = secretInput.value;
+        if (!secret) {
+          showErr(lobbyError, "Digite a senha do grupo primeiro.");
+          return;
+        }
+        savePrefs();
+        loadRoomsBtn.disabled = true;
+        loadRoomsBtn.textContent = "Buscando...";
+        roomsList.innerHTML = "";
+        try {
+          const res = await fetch("/api/rooms", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ secret }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+          const rooms = data.rooms || [];
+          if (rooms.length === 0) {
+            roomsList.innerHTML = `<div class="hint" style="margin-top:12px;">Nenhuma sala ativa agora. Entre numa call de voz no Discord (com alguém usando CustomStream) e clique em buscar novamente.</div>`;
+            return;
+          }
+
+          for (const r of rooms) {
+            const div = document.createElement("div");
+            div.className = "room-item";
+            const liveText = r.streamers.length > 0
+              ? `Ao vivo: ${r.streamers.join(", ")}`
+              : `${r.participants.length} na sala (ninguém transmitindo ainda)`;
+            div.innerHTML = `
+              <div class="room-meta">
+                <div class="room-name"></div>
+                <div class="room-sub"></div>
+              </div>
+              <button type="button">${r.streamers.length > 0 ? "Assistir" : "Entrar"}</button>
+            `;
+            div.querySelector(".room-name").textContent = r.name;
+            const sub = div.querySelector(".room-sub");
+            if (r.streamers.length > 0) {
+              const badge = document.createElement("span");
+              badge.className = "pill";
+              badge.style.marginRight = "8px";
+              badge.textContent = "AO VIVO";
+              sub.appendChild(badge);
+            }
+            sub.appendChild(document.createTextNode(liveText));
+            div.querySelector("button").onclick = () => joinRoom(r.name);
+            roomsList.appendChild(div);
+          }
+        } catch (err) {
+          showErr(lobbyError, err.message || String(err));
+        } finally {
+          loadRoomsBtn.disabled = false;
+          loadRoomsBtn.textContent = "Buscar salas ao vivo";
+        }
+      }
+
+      async function joinRoom(roomName) {
+        showErr(lobbyError, "");
+        showErr(roomError, "");
+        const secret = secretInput.value;
+        const displayName = nameInput.value.trim() || "Celular";
+        if (!secret) {
+          showErr(lobbyError, "Digite a senha do grupo.");
+          return;
+        }
+        if (!roomName) {
+          showErr(lobbyError, "Informe o nome/ID da sala.");
+          return;
+        }
+        savePrefs();
+
+        if (!LK || !LK.Room) {
+          showErr(lobbyError, "Falha ao carregar livekit-client no navegador.");
+          return;
+        }
+
+        await leaveRoom();
+        setStatus("", "Conectando...");
+
+        try {
+          const identity = `web-${Math.random().toString(36).slice(2, 10)}`;
+          const res = await fetch("/api/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ secret, roomName, identity, displayName }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.token || !data.livekitUrl) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+
+          room = new LK.Room({
+            adaptiveStream: false,
+            dynacast: false,
+            singlePeerConnection: false,
+            stopLocalTrackOnUnpublish: true,
+          });
+
+          forceStopped.clear();
+
+          room.on(LK.RoomEvent.ParticipantConnected, renderRoom);
+          room.on(LK.RoomEvent.ParticipantDisconnected, p => {
+            forceStopped.delete(p.identity);
+            if (watchingId === p.identity) watchingId = null;
+            renderRoom();
+          });
+          room.on(LK.RoomEvent.TrackPublished, (pub, p) => {
+            if (pub.source === LK.Track.Source.ScreenShare) forceStopped.delete(p.identity);
+            if (watchingId === p.identity && (pub.source === LK.Track.Source.ScreenShare || pub.source === LK.Track.Source.ScreenShareAudio)) {
+              pub.setSubscribed(true);
+            }
+            renderRoom();
+          });
+          room.on(LK.RoomEvent.TrackUnpublished, (_pub, p) => {
+            let hasVideo = false;
+            for (const pub of p.trackPublications.values()) {
+              if (pub.source === LK.Track.Source.ScreenShare) hasVideo = true;
+            }
+            if (!hasVideo && watchingId === p.identity) watchingId = null;
+            renderRoom();
+          });
+          room.on(LK.RoomEvent.TrackSubscribed, renderRoom);
+          room.on(LK.RoomEvent.TrackUnsubscribed, renderRoom);
+          room.on(LK.RoomEvent.TrackSubscriptionFailed, (_sid, _p, reason) => {
+            showErr(roomError, `Falha ao receber vídeo (${reason || "codec incompatível"})`);
+          });
+          room.on(LK.RoomEvent.DataReceived, (payload, p, _k, topic) => {
+            if ((topic && topic !== DATA_TOPIC) || !p) return;
+            try {
+              const msg = JSON.parse(decoder.decode(payload));
+              if (msg?.type === "stream-state") {
+                if (msg.sharing === false) {
+                  forceStopped.add(p.identity);
+                  if (watchingId === p.identity) watchingId = null;
+                  renderRoom();
+                } else if (msg.sharing === true) {
+                  forceStopped.delete(p.identity);
+                  renderRoom();
+                }
+              }
+            } catch {}
+          });
+          room.on(LK.RoomEvent.Disconnected, () => {
+            setStatus("", "Desconectado");
+            clearVideoAndAudio();
+          });
+
+          await room.connect(data.livekitUrl, data.token, { autoSubscribe: false });
+
+          roomTitle.textContent = roomName;
+          lobbyCard.classList.add("hidden");
+          roomCard.classList.remove("hidden");
+          leaveBtn.classList.remove("hidden");
+          if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function") {
+            shareBtn.classList.remove("hidden");
+          }
+          renderRoom();
+        } catch (err) {
+          setStatus("", "Desconectado");
+          showErr(lobbyError, err.message || String(err));
+          await leaveRoom();
+        }
+      }
+
+      async function stopLocalShare() {
+        if (room && localShareTracks.length > 0) {
+          try {
+            const payload = encoder.encode(JSON.stringify({ type: "stream-state", sharing: false }));
+            room.localParticipant.publishData(payload, { reliable: true, topic: DATA_TOPIC });
+            await room.localParticipant.unpublishTracks(localShareTracks);
+          } catch {}
+        }
+        for (const t of localShareTracks) {
+          try { t.stop(); } catch {}
+        }
+        localShareTracks = [];
+        shareBtn.textContent = "Transmitir minha tela";
+        shareBtn.classList.remove("btn-danger");
+        shareBtn.classList.add("btn-ghost");
+      }
+
+      async function toggleLocalShare() {
+        if (!room) return;
+        if (localShareTracks.length > 0) {
+          await stopLocalShare();
+          return;
+        }
+        showErr(roomError, "");
+        try {
+          const stream = await navigator.mediaDevices.getDisplayMedia({
+            video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } },
+            audio: true,
+          });
+          const v = stream.getVideoTracks()[0];
+          const a = stream.getAudioTracks()[0];
+          if (!v) return;
+          v.onended = () => { void stopLocalShare(); };
+          const vPub = await room.localParticipant.publishTrack(v, {
+            name: "custom-screen-video",
+            source: LK.Track.Source.ScreenShare,
+            simulcast: false,
+            backupCodec: false,
+            videoCodec: "av1",
+            screenShareEncoding: { maxBitrate: 8_000_000, maxFramerate: 60 },
+          });
+          localShareTracks.push(vPub.track || v);
+          if (a) {
+            const aPub = await room.localParticipant.publishTrack(a, {
+              name: "custom-screen-audio",
+              source: LK.Track.Source.ScreenShareAudio,
+              dtx: false,
+            });
+            localShareTracks.push(aPub.track || a);
+          }
+          shareBtn.textContent = "Parar transmissão";
+          shareBtn.classList.remove("btn-ghost");
+          shareBtn.classList.add("btn-danger");
+        } catch (err) {
+          showErr(roomError, err.message || String(err));
+        }
+      }
+
+      async function leaveRoom() {
+        await stopLocalShare();
+        if (watchingId) notifyWatch(watchingId, false);
+        watchingId = null;
+        clearVideoAndAudio();
+        if (room) {
+          try { await room.disconnect(); } catch {}
+          room = null;
+        }
+        roomCard.classList.add("hidden");
+        leaveBtn.classList.add("hidden");
+        lobbyCard.classList.remove("hidden");
+        setStatus("", "Desconectado");
+      }
+
+      loadRoomsBtn.onclick = loadRooms;
+      joinManualBtn.onclick = () => joinRoom(manualRoomInput.value.trim());
+      leaveBtn.onclick = leaveRoom;
+      shareBtn.onclick = toggleLocalShare;
+
+      muteBtn.onclick = () => {
+        muted = !muted;
+        audioEl.volume = muted ? 0 : Number(volSlider.value);
+        muteBtn.textContent = muted ? "🔇 Mudo" : "🔊 Som";
+        if (!muted) audioEl.play().catch(() => {});
+      };
+      volSlider.oninput = () => {
+        muted = Number(volSlider.value) === 0;
+        audioEl.volume = Number(volSlider.value);
+        muteBtn.textContent = muted ? "🔇 Mudo" : "🔊 Som";
+        if (!muted) audioEl.play().catch(() => {});
+      };
+      pipBtn.onclick = async () => {
+        try {
+          if (document.pictureInPictureElement) await document.exitPictureInPicture();
+          else if (videoEl.requestPictureInPicture) await videoEl.requestPictureInPicture();
+        } catch {}
+      };
+      fsBtn.onclick = () => {
+        const target = stage.requestFullscreen ? stage : videoEl;
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else if (target.requestFullscreen) {
+          target.requestFullscreen().catch(() => {});
+        } else if (videoEl.webkitEnterFullscreen) {
+          // iOS Safari fullscreen nativo
+          videoEl.webkitEnterFullscreen();
+        }
+      };
+
+      // Se já tem senha salva, busca salas automaticamente ao abrir
+      if (secretInput.value) {
+        void loadRooms();
+      }
+    })();
+  </script>
+</body>
+</html>

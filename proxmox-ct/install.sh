@@ -74,6 +74,7 @@ echo "==> [4/6] Instalando Token Server em /opt/custom-stream/token-server..."
 mkdir -p /opt/custom-stream/token-server
 cp "${SCRIPT_DIR}/token-server/package.json" /opt/custom-stream/token-server/
 cp "${SCRIPT_DIR}/token-server/server.mjs" /opt/custom-stream/token-server/
+cp "${SCRIPT_DIR}/token-server/watch.html" /opt/custom-stream/token-server/
 (cd /opt/custom-stream/token-server && npm install --omit=dev)
 
 cat > /etc/custom-stream.env <<EOF
