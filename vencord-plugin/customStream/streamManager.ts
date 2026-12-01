@@ -205,6 +205,8 @@ export class CustomStreamManager {
     private extraAudioStream: MediaStream | null = null;
     private stopLinuxAudioCb: (() => Promise<void> | void) | null = null;
     private localPublications: LocalTrackPublication[] = [];
+    private localSharingActive = false;
+    private shareSessionId = 0;
     private roomName: string | null = null;
     private error: string | null = null;
     // targetStreamerId -> Map<viewerIdentity, viewerDisplayName>
@@ -213,6 +215,9 @@ export class CustomStreamManager {
     private desiredSubscriptions = new Set<string>();
     private qualityByStreamer = new Map<string, ViewerQualityMode>();
     private subErrors = new Map<string, string>();
+    // Track SIDs / participantes que já sinalizaram parada via DataChannel (fallback instantâneo se SDP atrasar)
+    private endedRemoteTrackSids = new Set<string>();
+    private forceStoppedParticipants = new Set<string>();
     private pendingPublishCodec: VideoCodec | null = null;
 
     public subscribe(listener: Listener): () => void {
@@ -231,12 +236,19 @@ export class CustomStreamManager {
     public getSnapshot(): StreamStateSnapshot {
         const remoteStreams: RemoteScreenStream[] = [];
 
-        if (this.room) {
+        if (this.room && this.room.state !== ConnectionState.Disconnected) {
             for (const participant of this.room.remoteParticipants.values()) {
+                if (this.forceStoppedParticipants.has(participant.identity)) {
+                    continue;
+                }
+
                 let videoPub: RemoteTrackPublication | null = null;
                 let audioPub: RemoteTrackPublication | null = null;
 
                 for (const pub of participant.trackPublications.values()) {
+                    if (pub.trackSid && this.endedRemoteTrackSids.has(pub.trackSid)) {
+                        continue;
+                    }
                     if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video) {
                         videoPub = pub;
                     } else if (pub.source === Track.Source.ScreenShareAudio && pub.kind === Track.Kind.Audio) {
@@ -268,12 +280,14 @@ export class CustomStreamManager {
             }
         }
 
-        const localVideoTrack = this.localMediaStream?.getVideoTracks()[0] ?? null;
+        const localVideoTrack = this.localSharingActive
+            ? (this.localMediaStream?.getVideoTracks()[0] ?? null)
+            : null;
 
         return {
             connectionState: this.room?.state ?? ConnectionState.Disconnected,
             roomName: this.roomName,
-            isSharing: Boolean(localVideoTrack && localVideoTrack.readyState === "live"),
+            isSharing: Boolean(this.localSharingActive && localVideoTrack && localVideoTrack.readyState === "live"),
             localVideoTrack,
             remoteStreams,
             viewersByStreamer,
@@ -287,10 +301,13 @@ export class CustomStreamManager {
 
         this.error = null;
         this.roomName = roomName;
+        this.localSharingActive = false;
         this.watchersMap.clear();
         this.desiredSubscriptions.clear();
         this.qualityByStreamer.clear();
         this.subErrors.clear();
+        this.endedRemoteTrackSids.clear();
+        this.forceStoppedParticipants.clear();
         this.pendingPublishCodec = null;
 
         const room = new Room({
@@ -323,28 +340,62 @@ export class CustomStreamManager {
         }
     }
 
+    private broadcastStreamState(sharing: boolean, trackSid?: string) {
+        if (!this.room || this.room.state !== ConnectionState.Connected) return;
+        try {
+            const bytes = textEncoder.encode(
+                JSON.stringify({
+                    type: "stream-state",
+                    sharing,
+                    trackSid: trackSid || undefined,
+                })
+            );
+            void this.room.localParticipant.publishData(bytes, {
+                reliable: true,
+                topic: DATA_TOPIC_WATCH,
+            });
+        } catch {
+            // Ignora falha não-crítica de sinalização via DataChannel
+        }
+    }
+
     private bindRoomEvents(room: Room) {
         const refresh = () => this.emit();
 
         room.on(RoomEvent.ConnectionStateChanged, refresh);
+        room.on(RoomEvent.Reconnecting, refresh);
+        room.on(RoomEvent.Reconnected, refresh);
         room.on(RoomEvent.ParticipantConnected, refresh);
         room.on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
             // Remove quem saiu da lista de espectadores
-            let changed = false;
             for (const [targetId, viewers] of this.watchersMap.entries()) {
                 if (viewers.delete(p.identity)) {
-                    changed = true;
                     if (viewers.size === 0) this.watchersMap.delete(targetId);
                 }
+            }
+            for (const pub of p.trackPublications.values()) {
+                if (pub.trackSid) this.endedRemoteTrackSids.delete(pub.trackSid);
             }
             this.watchersMap.delete(p.identity);
             this.desiredSubscriptions.delete(p.identity);
             this.subErrors.delete(p.identity);
-            if (changed) refresh();
-            else refresh();
+            this.forceStoppedParticipants.delete(p.identity);
+            refresh();
         });
 
         room.on(RoomEvent.TrackPublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+            if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) {
+                console.info(
+                    `[CustomStream] TrackPublished: ${p.name || p.identity} (${pub.source}/${pub.trackSid})`
+                );
+            }
+            if (pub.source === Track.Source.ScreenShare) {
+                this.forceStoppedParticipants.delete(p.identity);
+                if (pub.trackSid) this.endedRemoteTrackSids.delete(pub.trackSid);
+            } else if (pub.source === Track.Source.ScreenShareAudio && pub.trackSid) {
+                this.endedRemoteTrackSids.delete(pub.trackSid);
+            }
+
             // Se o usuário já estava assistindo esse amigo e ele trocou de tela/republicou, assina automaticamente
             if (
                 this.desiredSubscriptions.has(p.identity) &&
@@ -359,16 +410,30 @@ export class CustomStreamManager {
             refresh();
         });
 
-        room.on(RoomEvent.TrackUnpublished, (_pub: RemoteTrackPublication, p: RemoteParticipant) => {
-            // Se não sobrou nenhuma track de screen share, limpa espectadores/assinaturas desse streamer
+        room.on(RoomEvent.TrackUnpublished, (unpublishedPub: RemoteTrackPublication, p: RemoteParticipant) => {
+            if (
+                unpublishedPub.source === Track.Source.ScreenShare ||
+                unpublishedPub.source === Track.Source.ScreenShareAudio
+            ) {
+                console.info(
+                    `[CustomStream] TrackUnpublished: ${p.name || p.identity} (${unpublishedPub.source}/${unpublishedPub.trackSid})`
+                );
+            }
+            if (unpublishedPub.trackSid) {
+                this.endedRemoteTrackSids.delete(unpublishedPub.trackSid);
+            }
+            // Se não sobrou nenhuma track de screen share ativa, limpa espectadores/assinaturas desse streamer
             let hasAny = false;
             for (const pub of p.trackPublications.values()) {
-                if (pub.source === Track.Source.ScreenShare) hasAny = true;
+                if (pub.source === Track.Source.ScreenShare && !this.endedRemoteTrackSids.has(pub.trackSid)) {
+                    hasAny = true;
+                }
             }
             if (!hasAny) {
                 this.watchersMap.delete(p.identity);
                 this.desiredSubscriptions.delete(p.identity);
                 this.subErrors.delete(p.identity);
+                this.forceStoppedParticipants.delete(p.identity);
             }
             refresh();
         });
@@ -392,6 +457,8 @@ export class CustomStreamManager {
             this.subErrors.delete(p.identity);
             refresh();
         });
+        room.on(RoomEvent.TrackMuted, refresh);
+        room.on(RoomEvent.TrackUnmuted, refresh);
         room.on(RoomEvent.LocalTrackPublished, refresh);
         room.on(RoomEvent.LocalTrackUnpublished, refresh);
 
@@ -424,6 +491,34 @@ export class CustomStreamManager {
                         if (set.size === 0) this.watchersMap.delete(msg.targetId);
                     }
                     this.emit();
+                } else if (msg?.type === "stream-state") {
+                    if (msg.sharing === false) {
+                        console.info(`[CustomStream] stream-state(stop) recebido de ${participant.name || participant.identity}`);
+                        this.forceStoppedParticipants.add(participant.identity);
+                        for (const pub of participant.trackPublications.values()) {
+                            if (
+                                pub.source === Track.Source.ScreenShare ||
+                                pub.source === Track.Source.ScreenShareAudio
+                            ) {
+                                if (pub.trackSid) this.endedRemoteTrackSids.add(pub.trackSid);
+                                try {
+                                    pub.setSubscribed(false);
+                                } catch {
+                                    // Ignora
+                                }
+                            }
+                        }
+                        this.watchersMap.delete(participant.identity);
+                        this.desiredSubscriptions.delete(participant.identity);
+                        this.subErrors.delete(participant.identity);
+                        this.emit();
+                    } else if (msg.sharing === true) {
+                        this.forceStoppedParticipants.delete(participant.identity);
+                        if (typeof msg.trackSid === "string") {
+                            this.endedRemoteTrackSids.delete(msg.trackSid);
+                        }
+                        this.emit();
+                    }
                 }
             } catch {
                 // Ignora payload inválido
@@ -431,9 +526,12 @@ export class CustomStreamManager {
         });
 
         room.on(RoomEvent.Disconnected, () => {
+            this.localSharingActive = false;
             this.watchersMap.clear();
             this.desiredSubscriptions.clear();
             this.subErrors.clear();
+            this.endedRemoteTrackSids.clear();
+            this.forceStoppedParticipants.clear();
             this.cleanupLocalStream();
             this.emit();
         });
@@ -517,6 +615,7 @@ export class CustomStreamManager {
         }
 
         await this.stopScreenShare();
+        const sessionId = ++this.shareSessionId;
         this.error = null;
 
         const { width, height } = RESOLUTION_MAP[options.resolution];
@@ -545,6 +644,11 @@ export class CustomStreamManager {
             this.error = `Erro ao capturar tela: ${err instanceof Error ? err.message : String(err)}`;
             this.emit();
             throw err;
+        }
+
+        if (sessionId !== this.shareSessionId) {
+            for (const t of mediaStream.getTracks()) t.stop();
+            return;
         }
 
         this.localMediaStream = mediaStream;
@@ -602,6 +706,11 @@ export class CustomStreamManager {
                 void this.stopLinuxAudioCb?.();
                 this.stopLinuxAudioCb = null;
             }
+        }
+
+        if (sessionId !== this.shareSessionId) {
+            this.cleanupLocalStream();
+            return;
         }
 
         if ("contentHint" in videoTrack) {
@@ -664,6 +773,22 @@ export class CustomStreamManager {
             }
             this.localPublications.push(videoPub);
 
+            // Se stopScreenShare foi chamado enquanto publishTrack estava em andamento, desfaz imediatamente
+            if (sessionId !== this.shareSessionId) {
+                if (videoPub.track) {
+                    try {
+                        await this.room.localParticipant.unpublishTrack(videoPub.track, true);
+                    } catch {
+                        // Ignora
+                    }
+                }
+                this.cleanupLocalStream();
+                return;
+            }
+
+            this.localSharingActive = true;
+            this.broadcastStreamState(true, videoPub.trackSid);
+
             // Em modo single-layer (sem simulcast), reforça parâmetros direto no RTCRtpSender
             if (!useSimulcast) {
                 const sender = (videoPub.track as any)?.sender as RTCRtpSender | undefined;
@@ -698,6 +823,17 @@ export class CustomStreamManager {
                         maxBitrate: 128_000,
                     },
                 });
+                if (sessionId !== this.shareSessionId) {
+                    if (audioPub.track) {
+                        try {
+                            await this.room.localParticipant.unpublishTrack(audioPub.track, true);
+                        } catch {
+                            // Ignora
+                        }
+                    }
+                    await this.stopScreenShare();
+                    return;
+                }
                 this.localPublications.push(audioPub);
             }
         } catch (err) {
@@ -748,6 +884,8 @@ export class CustomStreamManager {
     }
 
     public async stopScreenShare(): Promise<void> {
+        this.shareSessionId++;
+
         // 1) Coleta TODAS as publicações de screen share (inclusive as que sobreviveram a reconexões)
         const tracksToUnpublish = new Set<any>();
         for (const pub of this.localPublications) {
@@ -766,24 +904,44 @@ export class CustomStreamManager {
             if (selfId) this.watchersMap.delete(selfId);
         }
 
-        // 2) Limpa estado local e atualiza UI imediatamente (não trava esperando rede/renegociação)
+        const hadLocalStream = Boolean(this.localSharingActive || this.localMediaStream || tracksToUnpublish.size > 0);
+
+        // 2) Atualiza UI local imediatamente e notifica a sala via DataChannel (fallback instantâneo)
+        this.localSharingActive = false;
         this.localPublications = [];
-        this.cleanupLocalStream();
+        if (hadLocalStream) {
+            this.broadcastStreamState(false);
+        }
         this.emit();
 
-        // 3) Despublica no LiveKit (com timeout de segurança para nunca travar)
-        if (this.room?.localParticipant && tracksToUnpublish.size > 0) {
-            const lp = this.room.localParticipant;
-            for (const track of tracksToUnpublish) {
+        // 3) Despublica no LiveKit ANTES de destruir os MediaStreamTracks crus, em um único lote
+        //    (evita corrida entre track.stop() e PC.removeTrack()/SDP renegotiation)
+        try {
+            if (this.room?.localParticipant && tracksToUnpublish.size > 0) {
+                const lp = this.room.localParticipant;
+                const list = Array.from(tracksToUnpublish);
+                console.info(`[CustomStream] stopScreenShare: despublicando ${list.length} trilha(s)`);
                 try {
                     await Promise.race([
-                        lp.unpublishTrack(track, true),
-                        new Promise(resolve => window.setTimeout(resolve, 2500)),
+                        lp.unpublishTracks(list),
+                        new Promise(resolve => window.setTimeout(resolve, 4500)),
                     ]);
-                } catch {
-                    // Ignora se já foi despublicada ou desconectada
+                } catch (err) {
+                    console.warn("[CustomStream] Falha em unpublishTracks, tentando individualmente:", err);
+                    for (const track of list) {
+                        try {
+                            await Promise.race([
+                                lp.unpublishTrack(track, true),
+                                new Promise(resolve => window.setTimeout(resolve, 2000)),
+                            ]);
+                        } catch {
+                            // Ignora
+                        }
+                    }
                 }
             }
+        } finally {
+            this.cleanupLocalStream();
             this.emit();
         }
     }
@@ -816,10 +974,13 @@ export class CustomStreamManager {
 
     public async disconnect(clearError = true): Promise<void> {
         await this.stopScreenShare();
+        this.localSharingActive = false;
         this.watchersMap.clear();
         this.desiredSubscriptions.clear();
         this.qualityByStreamer.clear();
         this.subErrors.clear();
+        this.endedRemoteTrackSids.clear();
+        this.forceStoppedParticipants.clear();
         this.pendingPublishCodec = null;
         if (this.room) {
             try {
